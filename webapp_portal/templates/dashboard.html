@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block titel %}Dashboard · CS3 Portaal{% endblock %}
+{% block inhoud %}
+<h1>Dashboard</h1>
+<p class="sub">Overzicht van de employee lifecycle. De status komt uit de portaal-database; de provisioning zelf loopt via de workflow.</p>
+
+<section class="cards">
+  {% for status, aantal in counts.items() %}
+  <a class="card status-{{ status|lower }}" href="{{ url_for('employees', status=status) }}">
+    <span class="card-label">{{ status }}</span>
+    <strong>{{ aantal }}</strong>
+  </a>
+  {% endfor %}
+</section>
+
+<div class="grid">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Recent gewijzigd</h2>
+      <a href="{{ url_for('employees') }}">Alles bekijken</a>
+    </div>
+    <table>
+      <thead><tr><th>Medewerker</th><th>Rol</th><th>Status</th><th>Gewijzigd</th></tr></thead>
+      <tbody>
+      {% for m in recent %}
+        <tr>
+          <td><a href="{{ url_for('employee_detail', medewerker_id=m.id) }}">{{ m.voornaam }} {{ m.achternaam }}</a></td>
+          <td>{{ rollen.get(m.rol, {}).get('label', m.rol) }}</td>
+          <td><span class="status status-{{ m.status|lower }}">{{ m.status }}</span></td>
+          <td class="muted">{{ m.gewijzigd.strftime('%d-%m-%Y %H:%M') }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="muted">Nog geen medewerkers.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>Laatste auditregels</h2>
+    <ul class="audit">
+      {% for e in audit_rows %}
+      <li>
+        <span class="badge">{{ e.actie }}</span>
+        <span>{{ e.actor }}</span>
+        <span class="muted">{{ e.tijd.strftime('%d-%m %H:%M') }}</span>
+      </li>
+      {% else %}
+      <li class="muted">Nog geen auditregels.</li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block titel %}Medewerkers · CS3 Portaal{% endblock %}
+{% block inhoud %}
+<h1>Medewerkers</h1>
+<p class="sub">Zoek, filter en vraag onboarding of offboarding aan. Elke mutatie komt in de audit trail.</p>
+
+<form class="filters" method="get">
+  <input name="q" value="{{ filters.q }}" placeholder="Naam of e-mail">
+  <select name="status">
+    <option value="">Alle statussen</option>
+    {% for s in statussen %}<option value="{{ s }}" {% if filters.status == s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  <select name="role">
+    <option value="">Alle rollen</option>
+    {% for key, rol in rollen.items() %}<option value="{{ key }}" {% if filters.role == key %}selected{% endif %}>{{ rol.label }}</option>{% endfor %}
+  </select>
+  <button type="submit">Filteren</button>
+</form>
+
+{% if g.user.rol == 'hr' %}
+<section class="panel">
+  <h2>Nieuwe medewerker aanmelden</h2>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Voornaam <input name="voornaam" required maxlength="80"></label>
+    <label>Achternaam <input name="achternaam" required maxlength="80"></label>
+    <label>E-mail <input type="email" name="email" required maxlength="200"></label>
+    <label>Afdeling <input name="afdeling" required maxlength="80"></label>
+    <label>Rol
+      <select name="rol" required>
+        {% for key, rol in rollen.items() %}<option value="{{ key }}">{{ rol.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Startdatum <input type="date" name="startdatum"></label>
+    <button type="submit">Onboarding aanvragen</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="panel">
+  <table>
+    <thead><tr><th>ID</th><th>Medewerker</th><th>Afdeling</th><th>Rol</th><th>Status</th><th>Gewijzigd</th></tr></thead>
+    <tbody>
+    {% for m in employees %}
+      <tr>
+        <td class="muted">{{ m.id }}</td>
+        <td><a href="{{ url_for('employee_detail', medewerker_id=m.id) }}">{{ m.voornaam }} {{ m.achternaam }}</a><br><span class="muted">{{ m.email }}</span></td>
+        <td>{{ m.afdeling }}</td>
+        <td>{{ rollen.get(m.rol, {}).get('label', m.rol) }}</td>
+        <td><span class="status status-{{ m.status|lower }}">{{ m.status }}</span></td>
+        <td class="muted">{{ m.gewijzigd.strftime('%d-%m-%Y %H:%M') }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">Geen medewerkers gevonden.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

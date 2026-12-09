@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block titel %}Rollen · CS3 Portaal{% endblock %}
+{% block inhoud %}
+<h1>Rollen en applicaties</h1>
+<p class="sub">De rol bepaalt de Identity Center-groep, de Cognito-groep en de applicaties op de werkplek.</p>
+
+<section class="roles">
+  {% for key, rol in rollen.items() %}
+  <article class="panel">
+    <h2>{{ rol.label }}</h2>
+    <p class="mono muted">{{ key }}</p>
+    <h3>Applicaties</h3>
+    <ul>{% for app in rol.apps %}<li>{{ app }}</li>{% endfor %}</ul>
+    <h3>Geen toegang</h3>
+    <ul>{% for app in rol.denied %}<li>{{ app }}</li>{% endfor %}</ul>
+  </article>
+  {% endfor %}
+</section>
+{% endblock %}

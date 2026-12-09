@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block titel %}CS3 Portaal{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="{{ url_for('dashboard') }}">Innovatech · CS3</a>
+  <nav>
+    <a href="{{ url_for('dashboard') }}">Dashboard</a>
+    <a href="{{ url_for('employees') }}">Medewerkers</a>
+    {% if g.user.rol in ('hr', 'it') %}<a href="{{ url_for('roles_page') }}">Rollen</a>{% endif %}
+  </nav>
+  <div class="user">
+    <span>{{ g.user.naam }}</span>
+    <span class="badge">{{ g.user.rol }}</span>
+  </div>
+</header>
+
+<main class="wrap">
+  {% block inhoud %}{% endblock %}
+</main>
+
+<footer class="voet">
+  CS3-MA-NCA · self-service portaal · <a href="{{ url_for('healthz') }}">health</a>
+</footer>
+</body>
+</html>

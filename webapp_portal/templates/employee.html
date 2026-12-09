@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block titel %}{{ employee.voornaam }} {{ employee.achternaam }} · CS3 Portaal{% endblock %}
+{% block inhoud %}
+<p><a href="{{ url_for('employees') }}">← terug naar medewerkers</a></p>
+<h1>{{ employee.voornaam }} {{ employee.achternaam }}</h1>
+<p class="sub">{{ employee.email }} · {{ employee.afdeling }} · {{ rollen.get(employee.rol, {}).get('label', employee.rol) }}</p>
+
+<div class="grid">
+  <section class="panel">
+    <h2>Status</h2>
+    <p><span class="status status-{{ employee.status|lower }}">{{ employee.status }}</span></p>
+    <dl class="meta">
+      <dt>Startdatum</dt><dd>{{ employee.startdatum or '—' }}</dd>
+      <dt>Einddatum</dt><dd>{{ employee.einddatum or '—' }}</dd>
+      <dt>Correlatie-ID</dt><dd class="mono">{{ employee.correlatie_id or '—' }}</dd>
+      <dt>Laatst gewijzigd</dt><dd>{{ employee.gewijzigd.strftime('%d-%m-%Y %H:%M') }}</dd>
+    </dl>
+    {% if employee.fout %}<p class="error">Fout: {{ employee.fout }}</p>{% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Acties</h2>
+    {% if g.user.rol == 'hr' and employee.status not in ('OFFBOARDING', 'OFFBOARDED') %}
+    <form method="post" action="{{ url_for('offboard', medewerker_id=employee.id) }}" class="actie">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Einddatum <input type="date" name="einddatum"></label>
+      <button class="danger" type="submit">Offboarding aanvragen</button>
+    </form>
+    {% endif %}
+    {% if g.user.rol == 'it' and employee.status == 'FAILED' %}
+    <form method="post" action="{{ url_for('retry', medewerker_id=employee.id) }}" class="actie">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Opnieuw proberen</button>
+    </form>
+    {% endif %}
+    {% if g.user.rol == 'auditor' %}<p class="muted">Auditor heeft alleen leesrechten.</p>{% endif %}
+  </section>
+</div>
+
+<section class="panel">
+  <h2>Audit trail</h2>
+  <table>
+    <thead><tr><th>Tijd</th><th>Actie</th><th>Actor</th><th>Resultaat</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for e in events %}
+      <tr>
+        <td class="muted">{{ e.tijd.strftime('%d-%m-%Y %H:%M:%S') }}</td>
+        <td>{{ e.actie }}</td>
+        <td>{{ e.actor }}</td>
+        <td>{{ e.resultaat }}</td>
+        <td class="mono muted">{{ e.detail }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">Nog geen auditregels.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}
