@@ -1,0 +1,55 @@
+name: CS3 Identity Destroy
+
+# Handmatig opruimen van de CS3 identity-stack.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Typ DESTROY om de identity-stack te verwijderen"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: cs3-identity
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-central-1
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  destroy:
+    name: Terraform destroy
+    if: ${{ inputs.confirm == 'DESTROY' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cs3-identity/infra
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+
+      - name: AWS-rechten via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform init
+        run: terraform init -input=false
+
+      - name: Terraform destroy
+        run: terraform destroy -input=false -auto-approve
+
+      - name: Samenvatting
+        run: |
+          echo "### CS3 identity verwijderd" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "De state blijft in S3 staan. Een nieuwe push naar \`main\` bouwt de stack opnieuw op." >> "$GITHUB_STEP_SUMMARY"
