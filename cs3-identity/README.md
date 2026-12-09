@@ -176,6 +176,16 @@ python3 lifecycle.py --provider aws --cognito aws --audit s3 leave 1004
 `doctor` doet alleen read-only controles. `setup` maakt de groepen aan.
 `join` en `leave` werken daarna tegen Identity Center en Cognito.
 
+Is Identity Center niet beschikbaar (of blokkeert een SCP `sso:*`), gebruik dan
+de Cognito-only fallback:
+
+```bash
+python3 lifecycle.py --provider cognito --cognito aws --audit s3 doctor
+python3 lifecycle.py --provider cognito --cognito aws --audit s3 setup
+python3 lifecycle.py --provider cognito --cognito aws --audit s3 join 1004
+```
+
+
 De **database** is in deze demo nog SQLite (`data/medewerkers.db`). Op een
 EC2-runner zet je `--data` op een pad op een EBS-volume dat blijft staan; de
 Aurora-variant is de volgende stap.
@@ -240,7 +250,9 @@ Een push naar `main` met wijzigingen in `cs3-identity/**` start automatisch
 
 De workflow zet `enable_identity_center` automatisch op `true` als
 `aws sso-admin list-instances` een instance vindt; anders op `false` en dan
-worden alleen Cognito, IAM, SSM en S3 aangemaakt. De state staat in
+worden alleen Cognito, IAM, SSM en S3 aangemaakt. In dat laatste geval gebruikt
+de smoke test de **Cognito-only fallback** (`--provider cognito`), zodat de
+join/leave-flow alsnog in AWS werkt. De state staat in
 `cs3/dev/identity/terraform.tfstate` in de bestaande CS2-state-bucket.
 
 ## Tests

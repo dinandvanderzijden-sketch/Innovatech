@@ -451,7 +451,7 @@ class LokaleIdentiteit:
         self._bewaar()
         return membership_id
 
-    def verwijder_lidmaatschap(self, membership_id: str) -> None:
+    def verwijder_lidmaatschap(self, uid: str, membership_id: str) -> None:
         self.d["memberships"] = [m for m in self.d["memberships"] if m["id"] != membership_id]
         self._bewaar()
 
@@ -667,7 +667,7 @@ class AwsIdentityCenter:
         except Exception as exc:
             raise _aws_fout(exc, "create_group_membership") from exc
 
-    def verwijder_lidmaatschap(self, membership_id: str) -> None:
+    def verwijder_lidmaatschap(self, uid: str, membership_id: str) -> None:
         self._call("delete_group_membership", self.identitystore.delete_group_membership,
                    IdentityStoreId=self.store_id, MembershipId=membership_id)
 
@@ -768,6 +768,40 @@ class AwsCognito:
                    UserPoolId=self.pool_id, Username=username, GroupName=groep)
 
 
+class AwsCognitoIdentity(AwsCognito):
+    """Cognito-only fallback als IAM Identity Center niet beschikbaar is.
+
+    Dezelfde interface als de Identity Center-provider, maar gebruikers en
+    groepen staan in de Cognito user pool. Handig voor accounts waar
+    Identity Center niet aan staat of door een SCP wordt geblokkeerd.
+    """
+
+    naam = "cognito"
+    kan_gebruiker_aanmaken = True
+
+    def maak_user(self, username: str, voornaam: str, achternaam: str, email: str) -> str:
+        return super().maak_user(username, email)
+
+    def zoek_groep(self, naam: str) -> str | None:
+        antwoord = self._call("get_group", self.client.get_group,
+                              UserPoolId=self.pool_id, GroupName=naam)
+        return naam if antwoord else None
+
+    def maak_groep(self, naam: str, omschrijving: str = "") -> str:
+        self.zorg_groep(naam)
+        return naam
+
+    def groepen_van(self, uid: str) -> dict[str, str]:
+        return {naam: naam for naam in super().groepen_van(uid)}
+
+    def voeg_toe(self, uid: str, gid: str) -> str:
+        self.voeg_toe_aan_groep(uid, gid)
+        return gid
+
+    def verwijder_lidmaatschap(self, uid: str, membership_id: str) -> None:
+        self.verwijder_uit_groep(uid, membership_id)
+
+
 # --------------------------------------------------------------------------- service
 
 @dataclass
@@ -814,12 +848,13 @@ class LifecycleService:
                 self._retry(self.identiteit.voeg_toe, uid, gid)
                 self.audit.record(cid, "groep_toegevoegd", mid, detail={"groep": groep})
                 gewijzigd = True
+        beheerd = {self.config.basisgroep} | {
+            g for rol in self.config.rollen.values() for g in rol.groepen
+        }
         for groep, membership in huidig.items():
-            if groep in gewenst:
+            if groep in gewenst or groep not in beheerd:
                 continue
-            if not any(groep.startswith(p) for p in self.config.prefixen):
-                continue
-            self._retry(self.identiteit.verwijder_lidmaatschap, membership)
+            self._retry(self.identiteit.verwijder_lidmaatschap, uid, membership)
             self.audit.record(cid, "groep_verwijderd", mid, detail={"groep": groep})
             gewijzigd = True
         return gewijzigd
@@ -843,8 +878,9 @@ class LifecycleService:
                 self._retry(self.cognito.voeg_toe_aan_groep, cuser, groep)
                 self.audit.record(cid, "cognito_groep_toegevoegd", mid, detail={"groep": groep})
                 gewijzigd = True
+        beheerd = {g for rol in self.config.rollen.values() for g in rol.cognito_groepen}
         for groep in huidig:
-            if groep in gewenst or not any(groep.startswith(p) for p in self.config.prefixen):
+            if groep in gewenst or groep not in beheerd:
                 continue
             self._retry(self.cognito.verwijder_uit_groep, cuser, groep)
             self.audit.record(cid, "cognito_groep_verwijderd", mid, detail={"groep": groep})
@@ -934,7 +970,7 @@ class LifecycleService:
             if uid:
                 for groep, membership in self.identiteit.groepen_van(uid).items():
                     if any(groep.startswith(p) for p in self.config.prefixen):
-                        self._retry(self.identiteit.verwijder_lidmaatschap, membership)
+                        self._retry(self.identiteit.verwijder_lidmaatschap, uid, membership)
                         self.audit.record(cid, "groep_verwijderd", mid,
                                           detail={"groep": groep})
             else:
@@ -1044,6 +1080,8 @@ def _service(args: argparse.Namespace) -> LifecycleService:
     repo = Repository(data / "medewerkers.db")
     if args.provider == "aws":
         identiteit = AwsIdentityCenter()
+    elif args.provider == "cognito":
+        identiteit = AwsCognitoIdentity()
     else:
         identiteit = LokaleIdentiteit(data / "identity.json")
     if args.cognito == "aws":
@@ -1063,8 +1101,8 @@ def _service(args: argparse.Namespace) -> LifecycleService:
 def _bouw_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="CS3 identity lifecycle: join, move en leave volgens het ontwerp.")
-    parser.add_argument("--provider", choices=("lokaal", "aws"), default="lokaal",
-                        help="Identity Center-provider (standaard: lokaal)")
+    parser.add_argument("--provider", choices=("lokaal", "aws", "cognito"), default="lokaal",
+                        help="identity-provider: lokaal, aws (Identity Center) of cognito")
     parser.add_argument("--cognito", choices=("lokaal", "aws"), default="lokaal",
                         help="Cognito-provider (standaard: lokaal)")
     parser.add_argument("--data", default=str(DATA_PAD), help="map voor demo-state")

@@ -110,6 +110,15 @@ jobs:
             echo "Geen Identity Center-instance; alleen Cognito/IAM/SSM/S3 worden uitgerold."
           fi
 
+      - name: Provider kiezen
+        id: provider
+        run: |
+          if [ "${{ steps.sso.outputs.enabled }}" = "true" ]; then
+            echo "naam=aws" >> "$GITHUB_OUTPUT"
+          else
+            echo "naam=cognito" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Terraform init
         run: terraform init -input=false
 
@@ -127,12 +136,25 @@ jobs:
         run: python3 -m pip install -r requirements.txt
 
       - name: Preflight en doctor
-        if: steps.sso.outputs.enabled == 'true'
         working-directory: cs3-identity
         run: |
           eval "$(./scripts/aws-env.sh)"
-          python3 scripts/preflight.py
-          python3 lifecycle.py --provider aws --cognito aws --audit s3 doctor
+          if [ "${{ steps.sso.outputs.enabled }}" = "true" ]; then
+            python3 scripts/preflight.py --require-identity-center
+          else
+            python3 scripts/preflight.py
+          fi
+          python3 lifecycle.py --provider ${{ steps.provider.outputs.naam }} --cognito aws --audit s3 doctor
+
+      - name: Smoke test join en leave
+        working-directory: cs3-identity
+        run: |
+          eval "$(./scripts/aws-env.sh)"
+          python3 lifecycle.py --provider ${{ steps.provider.outputs.naam }} --cognito aws --audit s3 init-db
+          python3 lifecycle.py --provider ${{ steps.provider.outputs.naam }} --cognito aws --audit s3 setup
+          python3 lifecycle.py --provider ${{ steps.provider.outputs.naam }} --cognito aws --audit s3 join 1004
+          python3 lifecycle.py --provider ${{ steps.provider.outputs.naam }} --cognito aws --audit s3 show 1004
+          python3 lifecycle.py --provider ${{ steps.provider.outputs.naam }} --cognito aws --audit s3 leave 1004 --hard
 
       - name: Samenvatting
         working-directory: .

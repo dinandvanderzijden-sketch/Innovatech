@@ -33,6 +33,8 @@ def main() -> int:
     parser.add_argument("--pool-id", default=os.environ.get("ILM_COGNITO_POOL_ID", ""))
     parser.add_argument("--identity-store-id", default=os.environ.get("ILM_IDENTITY_STORE_ID", ""))
     parser.add_argument("--audit-bucket", default=os.environ.get("CS3_AUDIT_BUCKET", ""))
+    parser.add_argument("--require-identity-center", action="store_true",
+                        help="laat de controle mislukken als Identity Center ontbreekt")
     args = parser.parse_args()
 
     try:
@@ -57,18 +59,26 @@ def main() -> int:
     try:
         instanties = sso.list_instances().get("Instances", [])
         if not instanties:
-            fout("geen IAM Identity Center-instance gevonden")
-            print("        Zet Identity Center aan in de console (organization instance).")
-            fouten += 1
+            melding = "geen IAM Identity Center-instance gevonden"
+            if args.require_identity_center:
+                fout(melding)
+                print("        Zet Identity Center aan in de console (organization instance).")
+                fouten += 1
+            else:
+                waarschuwing(melding + "; Cognito-only fallback is toegestaan")
         else:
             store = instanties[0]["IdentityStoreId"]
             ok(f"Identity Center: {instanties[0]['InstanceArn']} (store {store})")
             if args.identity_store_id and args.identity_store_id != store:
                 waarschuwing(f"ILM_IDENTITY_STORE_ID wijkt af van de gevonden store ({store})")
     except ClientError as exc:
-        fout(f"Identity Center niet leesbaar: {exc}")
-        print("        Fontys-accounts kunnen sso:* via een SCP blokkeren. Gebruik een eigen account.")
-        fouten += 1
+        melding = f"Identity Center niet leesbaar: {exc}"
+        if args.require_identity_center:
+            fout(melding)
+            print("        Fontys-accounts kunnen sso:* via een SCP blokkeren. Gebruik een eigen account.")
+            fouten += 1
+        else:
+            waarschuwing(melding + "; Cognito-only fallback is toegestaan")
 
     if args.identity_store_id:
         try:
