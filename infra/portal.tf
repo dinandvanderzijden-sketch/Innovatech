@@ -37,6 +37,34 @@ resource "aws_secretsmanager_secret_version" "portal_csrf" {
   secret_string = jsonencode({ password = random_password.portal_csrf.result })
 }
 
+resource "random_password" "portal_demo" {
+  count   = var.create_demo_portal_user ? 1 : 0
+  length  = 20
+  special = true
+}
+
+resource "aws_cognito_user" "demo" {
+  count = var.create_demo_portal_user ? 1 : 0
+
+  user_pool_id   = local.cognito_pool_id
+  username       = var.portal_demo_email
+  password       = random_password.portal_demo[0].result
+  message_action = "SUPPRESS"
+
+  attributes = {
+    email          = var.portal_demo_email
+    email_verified = "true"
+  }
+}
+
+resource "aws_cognito_user_in_group" "demo" {
+  count = var.create_demo_portal_user ? 1 : 0
+
+  user_pool_id = local.cognito_pool_id
+  username     = aws_cognito_user.demo[0].username
+  group_name   = "portal-beheerder"
+}
+
 resource "aws_ecr_repository" "portal" {
   name                 = "${local.name}-portal"
   image_tag_mutability = "MUTABLE"
@@ -291,6 +319,17 @@ output "portal_ecs_cluster_name" {
 output "portal_ecs_service_name" {
   description = "ECS-service van het portaal."
   value       = aws_ecs_service.portal.name
+}
+
+output "portal_demo_user" {
+  description = "Demo-gebruiker voor de Cognito-login."
+  value       = var.create_demo_portal_user ? var.portal_demo_email : ""
+}
+
+output "portal_demo_password" {
+  description = "Wachtwoord van de demo-gebruiker (alleen voor de demo)."
+  value       = try(random_password.portal_demo[0].result, "")
+  sensitive   = true
 }
 
 output "portal_target_group_arn" {

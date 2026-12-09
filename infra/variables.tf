@@ -110,6 +110,19 @@ variable "aurora_max_acu" {
   default     = 2
 }
 
+# ---------------------------------------------------------------- portaal
+variable "create_demo_portal_user" {
+  description = "Maak een demo-Cognito-gebruiker in de groep portal-beheerder."
+  type        = bool
+  default     = true
+}
+
+variable "portal_demo_email" {
+  description = "E-mailadres van de demo-portaalgebruiker."
+  type        = string
+  default     = "demo@innovatech.example"
+}
+
 # ---------------------------------------------------------------- integraties
 variable "alert_email" {
   description = "E-mailadres voor SNS-meldingen. Leeg laat de subscription weg."
