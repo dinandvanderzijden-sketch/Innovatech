@@ -66,12 +66,45 @@ In AWS zet Terraform (`infra/portal.tf`) deze waarden en de secrets klaar. De
 ALB luistert op poort **8081**; de Cognito-client heeft
 `http://localhost:8081/oauth2/idpresponse` als callback.
 
+## Demo-login
+
+Terraform maakt een demo-Cognito-gebruiker aan:
+
+- e-mail: `demo@innovatech.example`
+- groep: `portal-beheerder`
+- wachtwoord: `terraform -chdir=infra output -raw portal_demo_password`
+
+De gebruiker wordt aangemaakt met `message_action = "SUPPRESS"`; er wordt dus
+geen mail verstuurd. Voor productie zet je `create_demo_portal_user = false`.
+
 ## Bereikbaarheid
 
-De ALB is intern. gebruik vanaf je laptop een SSM-port-forward naar de ALB of
+De ALB is intern. Gebruik vanaf je laptop een SSM-port-forward naar de ALB of
 draai de browser op een beheerde runner in de VPC. De callback-URL is
 `http://localhost:8081/oauth2/idpresponse`, zodat de Cognito-login via de
 tunnel werkt.
+
+De URL vind je met:
+
+```bash
+cd ..
+terraform -chdir=infra output -raw portal_url
+```
+
+Omdat de ALB intern is, open je hem via een SSM-port-forward. Bijvoorbeeld met
+de bestaande runner:
+
+```bash
+ALB_HOST="$(terraform -chdir=infra output -raw portal_url | sed 's#http://##; s#:8081##')"
+RUNNER="$(terraform -chdir=infra output -raw runner_instance_id)"
+
+aws ssm start-session --target "$RUNNER" \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters "{\"host\":[\"$ALB_HOST\"],\"portNumber\":[\"8081\"],\"localPortNumber\":[\"8081\"]}"
+```
+
+Open daarna <http://localhost:8081> en log in met de demo-gebruiker.
+
 
 ## Wat nog niet is aangesloten
 
