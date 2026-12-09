@@ -134,12 +134,26 @@ jobs:
         run: terraform apply -input=false -auto-approve tfplan
 
       - name: Portaal-deployment afronden
+        timeout-minutes: 20
         working-directory: .
         run: |
           CLUSTER="$(terraform -chdir=infra output -raw portal_ecs_cluster_name)"
           SERVICE="$(terraform -chdir=infra output -raw portal_ecs_service_name)"
-          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --force-new-deployment >/dev/null
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" \
+            --desired-count 1 --force-new-deployment >/dev/null
           aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+
+      - name: Portaal-status bij fout
+        if: failure()
+        working-directory: .
+        run: |
+          CLUSTER="$(terraform -chdir=infra output -raw portal_ecs_cluster_name)"
+          SERVICE="$(terraform -chdir=infra output -raw portal_ecs_service_name)"
+          echo "### Portaal-service" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+            --query 'services[0].[desiredCount,runningCount,events[:8]]' >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: SOAR-image bouwen en uitrollen
         working-directory: .

@@ -238,8 +238,12 @@ resource "aws_ecs_service" "portal" {
   name            = "${local.name}-portal"
   cluster         = aws_ecs_cluster.soar.id
   task_definition = aws_ecs_task_definition.portal.arn
-  desired_count   = 1
-  launch_type     = "FARGATE"
+  # 0 tijdens de eerste apply: de image bestaat dan nog niet. De workflow
+  # schaalt de service na het pushen van de image naar 1.
+  desired_count                     = 0
+  launch_type                       = "FARGATE"
+  wait_for_steady_state             = false
+  health_check_grace_period_seconds = 60
 
   platform_version = "LATEST"
   propagate_tags   = "SERVICE"
