@@ -66,13 +66,13 @@ variable "cognito_domain_prefix" {
 variable "cognito_callback_urls" {
   description = "Toegestane callback-URL's voor de OIDC-client."
   type        = list(string)
-  default     = ["http://localhost:8080/oauth2/idpresponse"]
+  default     = ["http://localhost:8080/oauth2/idpresponse", "http://localhost:8081/oauth2/idpresponse"]
 }
 
 variable "cognito_logout_urls" {
   description = "Toegestane logout-URL's."
   type        = list(string)
-  default     = ["http://localhost:8080/"]
+  default     = ["http://localhost:8080/", "http://localhost:8081/"]
 }
 
 variable "cognito_generate_secret" {
