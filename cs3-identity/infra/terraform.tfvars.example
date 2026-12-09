@@ -1,0 +1,16 @@
+project     = "cs3"
+environment = "dev"
+aws_region  = "eu-central-1"
+owner       = "Dinand van der Zijden"
+
+# Zet dit op false als Identity Center nog niet is aangezet.
+enable_identity_center = true
+
+# Cognito: vul de echte ALB/portaal-URL in zodra die bekend is.
+cognito_callback_urls = ["http://localhost:8080/oauth2/idpresponse"]
+cognito_logout_urls   = ["http://localhost:8080/"]
+
+# Demo: bucket mag mee verwijderd worden. Productie: false en Object Lock aan.
+create_audit_bucket  = true
+audit_force_destroy  = true
+enable_object_lock   = false

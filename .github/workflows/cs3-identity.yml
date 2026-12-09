@@ -1,0 +1,146 @@
+name: CS3 Identity
+
+# Push naar main = de identity-stack uitrollen. De tests en Terraform-validatie
+# draaien eerst; alleen als die slagen gaat Terraform naar AWS.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cs3-identity/**"
+      - ".github/workflows/cs3-identity.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: cs3-identity
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-central-1
+  TF_IN_AUTOMATION: "true"
+  STATE_BUCKET: cs2-dev-tfstate-491799435972
+
+jobs:
+  test:
+    name: Tests en validatie
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cs3-identity
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: cs3-identity/requirements.txt
+
+      - name: Afhankelijkheden installeren
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Python-tests
+        run: python3 -m unittest discover -s tests -v
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+
+      - name: Terraform-opmaak controleren
+        working-directory: cs3-identity/infra
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init zonder backend
+        working-directory: cs3-identity/infra
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform valideren
+        working-directory: cs3-identity/infra
+        run: terraform validate -no-color
+
+  deploy:
+    name: Terraform apply en controle
+    needs: test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cs3-identity/infra
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+
+      - name: AWS-rechten via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: State-bucket garanderen
+        working-directory: .
+        run: |
+          if ! aws s3api head-bucket --bucket "$STATE_BUCKET" 2>/dev/null; then
+            echo "State-bucket ontbreekt; aanmaken."
+            aws s3api create-bucket --bucket "$STATE_BUCKET" --region "$AWS_REGION" \
+              --create-bucket-configuration LocationConstraint="$AWS_REGION"
+            aws s3api put-bucket-versioning --bucket "$STATE_BUCKET" \
+              --versioning-configuration Status=Enabled
+            aws s3api put-bucket-encryption --bucket "$STATE_BUCKET" \
+              --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+            aws s3api put-public-access-block --bucket "$STATE_BUCKET" \
+              --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+          fi
+
+      - name: Identity Center detecteren
+        id: sso
+        run: |
+          set +e
+          INSTANCE=$(aws sso-admin list-instances --query 'Instances[0].InstanceArn' --output text 2>/dev/null)
+          set -e
+          if [ -n "$INSTANCE" ] && [ "$INSTANCE" != "None" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Identity Center gevonden: $INSTANCE"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Geen Identity Center-instance; alleen Cognito/IAM/SSM/S3 worden uitgerold."
+          fi
+
+      - name: Terraform init
+        run: terraform init -input=false
+
+      - name: Terraform plan
+        run: |
+          terraform plan -input=false \
+            -var="enable_identity_center=${{ steps.sso.outputs.enabled }}" \
+            -out=tfplan
+
+      - name: Terraform apply
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Python-afhankelijkheden voor de controle
+        working-directory: cs3-identity
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Preflight en doctor
+        if: steps.sso.outputs.enabled == 'true'
+        working-directory: cs3-identity
+        run: |
+          eval "$(./scripts/aws-env.sh)"
+          python3 scripts/preflight.py
+          python3 lifecycle.py --provider aws --cognito aws --audit s3 doctor
+
+      - name: Samenvatting
+        working-directory: .
+        run: |
+          echo "### CS3 identity uitgerold" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Identity Center: **${{ steps.sso.outputs.enabled }}**" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          terraform -chdir=cs3-identity/infra output >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
