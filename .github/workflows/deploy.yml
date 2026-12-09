@@ -114,6 +114,20 @@ jobs:
       - name: Terraform init
         run: terraform init -input=false
 
+      - name: Oude portaal-service opruimen
+        working-directory: .
+        run: |
+          CLUSTER="cs2-dev-soar"
+          SERVICE="cs2-dev-portal"
+          STATUS="$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+            --query 'services[0].status' --output text 2>/dev/null || true)"
+          if [ "$STATUS" = "ACTIVE" ] || [ "$STATUS" = "DRAINING" ]; then
+            echo "Bestaande portaal-service gevonden; opruimen voor een schone apply."
+            aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --desired-count 0 >/dev/null || true
+            aws ecs delete-service --cluster "$CLUSTER" --service "$SERVICE" --force >/dev/null || true
+            aws ecs wait services-inactive --cluster "$CLUSTER" --services "$SERVICE" || true
+          fi
+
       - name: Portaal-ECR klaarzetten
         run: terraform apply -input=false -auto-approve -target=aws_ecr_repository.portal
 

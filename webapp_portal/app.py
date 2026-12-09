@@ -15,6 +15,7 @@ import base64
 import json
 import os
 import secrets
+import time
 import uuid
 from datetime import date, datetime, timezone
 from functools import wraps
@@ -147,8 +148,11 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
         if dev_auth is None else dev_auth
 
     url = database_url or _database_url()
-    engine = create_engine(url, pool_pre_ping=True, future=True)
-    Base.metadata.create_all(engine)
+    engine_kwargs = {"pool_pre_ping": True, "future": True}
+    if url.startswith("postgresql"):
+        engine_kwargs["connect_args"] = {"connect_timeout": 10}
+    engine = create_engine(url, **engine_kwargs)
+    _init_schema(engine)
     app.extensions["engine"] = engine
 
     seed = (os.environ.get("SEED_DEMO", "true").lower() == "true") \
@@ -436,6 +440,19 @@ def _lees_medewerker(data: Any) -> dict[str, Any]:
     if velden["rol"] not in ROLES:
         abort(400, "Onbekende rol")
     return velden
+
+
+def _init_schema(engine) -> None:
+    """Wacht kort op een koude Aurora en maak daarna de tabellen."""
+    laatste: Exception | None = None
+    for poging in range(12):
+        try:
+            Base.metadata.create_all(engine)
+            return
+        except Exception as exc:  # noqa: BLE001
+            laatste = exc
+            time.sleep(3)
+    raise RuntimeError(f"Database-schema kon niet worden aangemaakt: {laatste}") from laatste
 
 
 def _seed(engine) -> None:
