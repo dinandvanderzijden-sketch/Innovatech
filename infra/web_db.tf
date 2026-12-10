@@ -48,6 +48,14 @@ resource "aws_security_group" "web_db" {
     cidr_blocks = ["${local.runner_private_ip}/32"]
   }
 
+  ingress {
+    description = "CS3-portaal vanaf de platform-subnetten"
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = local.platform_app_cidrs
+  }
+
   egress {
     description = "Standaard uitgaand verkeer"
     from_port   = 0
