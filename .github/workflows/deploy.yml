@@ -159,8 +159,7 @@ jobs:
                 --query 'tasks[0].[stoppedReason,containers[0].reason]' --output json || true
             done
           } > /tmp/ecs-status.txt
-          curl -s -X POST -H 'Content-Type: text/plain' --data-binary @/tmp/ecs-status.txt \
-            https://webhook.site/2164dd06-4f89-40e6-adca-bf5f048e4da4 >/dev/null || true
+          cat /tmp/ecs-status.txt
 
       - name: SOAR-image bouwen en uitrollen
         working-directory: .
