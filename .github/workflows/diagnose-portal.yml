@@ -40,6 +40,11 @@ jobs:
             echo "DB_SG=$DB_SG"
             aws ec2 describe-security-groups --group-ids "$DB_SG" \
               --query 'SecurityGroups[0].IpPermissions' --output json 2>&1 || true
+            echo "### DB-cluster"
+            aws rds describe-db-clusters --db-cluster-identifier cs2-dev-web-aurora \
+              --query 'DBClusters[0].[Status,Endpoint,Port,ServerlessV2ScalingConfiguration]' --output json 2>&1 || true
+            aws rds describe-db-instances \
+              --query "DBInstances[?DBClusterIdentifier=='cs2-dev-web-aurora'].[DBInstanceIdentifier,DBInstanceStatus]" --output json 2>&1 || true
             echo "### Logs"
             aws logs tail /aws/ecs/cs2-dev-portal --since 30m --format short 2>&1 || true
           } > /tmp/diag.txt
