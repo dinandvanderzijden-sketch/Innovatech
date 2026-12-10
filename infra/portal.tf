@@ -236,7 +236,9 @@ resource "aws_ecs_service" "portal" {
   propagate_tags   = "SERVICE"
 
   network_configuration {
-    subnets          = [for k, v in local.platform_subnets : aws_subnet.platform[k].id if v.tier == "app"]
+    # De data-subnetten zijn dezelfde subnetten als de Aurora-webdatabase.
+    # Daarmee is de database-route gegarandeerd lokaal; de ALB zit in dezelfde VPC.
+    subnets          = [for k, v in local.platform_subnets : aws_subnet.platform[k].id if v.tier == "data"]
     security_groups  = [aws_security_group.portal.id]
     assign_public_ip = false
   }
