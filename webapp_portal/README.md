@@ -66,61 +66,12 @@ In AWS zet Terraform (`infra/portal.tf`) deze waarden en de secrets klaar. De
 ALB luistert op poort **8081**; de Cognito-client heeft
 `http://localhost:8081/oauth2/idpresponse` als callback.
 
-## Toegang
-
-De ALB doet de login via Cognito. Er wordt geen gebruiker automatisch
-aangemaakt. Maak er één in de Cognito-console of via de CLI en voeg die toe aan
-`portal-beheerder` (of `portal-hr`, `portal-auditor`):
-
-```bash
-POOL_ID="$(aws cognito-idp list-user-pools --max-results 20 \
-  --query "UserPools[?Name=='cs3-dev-portal'].Id | [0]" --output text)"
-
-aws cognito-idp admin-create-user \
-  --user-pool-id "$POOL_ID" \
-  --username demo@innovatech.example \
-  --user-attributes Name=email,Value=demo@innovatech.example Name=email_verified,Value=true \
-  --message-action SUPPRESS \
-  --temporary-password 'KiesEenSterkWachtwoord1!'
-
-aws cognito-idp admin-add-user-to-group \
-  --user-pool-id "$POOL_ID" \
-  --username demo@innovatech.example \
-  --group-name portal-beheerder
-```
-
-Zet Identity Center aan en federationeer het met Cognito als je de echte
-Identity Center-gebruikers wilt gebruiken; dan is handmatige gebruikersaanmaak
-niet nodig.
-
 ## Bereikbaarheid
 
-De ALB is intern. Gebruik vanaf je laptop een SSM-port-forward naar de ALB of
+De ALB is intern. gebruik vanaf je laptop een SSM-port-forward naar de ALB of
 draai de browser op een beheerde runner in de VPC. De callback-URL is
 `http://localhost:8081/oauth2/idpresponse`, zodat de Cognito-login via de
 tunnel werkt.
-
-De URL vind je met:
-
-```bash
-cd ..
-terraform -chdir=infra output -raw portal_url
-```
-
-Omdat de ALB intern is, open je hem via een SSM-port-forward. Bijvoorbeeld met
-de bestaande runner:
-
-```bash
-ALB_HOST="$(terraform -chdir=infra output -raw portal_url | sed 's#http://##; s#:8081##')"
-RUNNER="$(terraform -chdir=infra output -raw runner_instance_id)"
-
-aws ssm start-session --target "$RUNNER" \
-  --document-name AWS-StartPortForwardingSessionToRemoteHost \
-  --parameters "{\"host\":[\"$ALB_HOST\"],\"portNumber\":[\"8081\"],\"localPortNumber\":[\"8081\"]}"
-```
-
-Open daarna <http://localhost:8081> en log in met de demo-gebruiker.
-
 
 ## Wat nog niet is aangesloten
 

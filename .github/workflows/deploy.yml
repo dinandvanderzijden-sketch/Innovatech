@@ -128,6 +128,18 @@ jobs:
             aws ecs wait services-inactive --cluster "$CLUSTER" --services "$SERVICE" || true
           fi
 
+      - name: Oude demo-resources uit de state halen
+        run: |
+          for addr in             'random_password.portal_demo[0]' 'random_password.portal_demo'             'aws_cognito_user.demo[0]' 'aws_cognito_user.demo'             'aws_cognito_user_in_group.demo[0]' 'aws_cognito_user_in_group.demo'; do
+            terraform state rm "$addr" >/dev/null 2>&1 || true
+          done
+          POOL="$(aws ssm get-parameter --name /cs3/dev/identity/cognito_user_pool_id \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          if [ -n "$POOL" ] && [ "$POOL" != "None" ]; then
+            aws cognito-idp admin-delete-user --user-pool-id "$POOL" \
+              --username demo@innovatech.example >/dev/null 2>&1 || true
+          fi
+
       - name: Portaal-ECR klaarzetten
         run: terraform apply -input=false -auto-approve -target=aws_ecr_repository.portal
 
