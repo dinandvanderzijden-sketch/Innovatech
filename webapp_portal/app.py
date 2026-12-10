@@ -16,6 +16,8 @@ import json
 import os
 import secrets
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from datetime import date, datetime, timezone
 from functools import wraps
@@ -122,21 +124,43 @@ def _role_for(groups: list[str]) -> str:
     return "employee"
 
 
-def _huidige_gebruiker(dev_auth: bool) -> dict[str, Any]:
-    if dev_auth:
-        rol = os.environ.get("DEV_ROLE", "it")
-        return {"email": os.environ.get("DEV_USER", "dev@innovatech.example"),
-                "naam": "Dev-gebruiker", "rol": rol, "groepen": [f"portal-{rol}"]}
-    token = request.headers.get("x-amzn-oidc-accesstoken", "")
-    payload = _jwt_payload(token)
+def _gebruiker_van_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     groepen = payload.get("cognito:groups", [])
     if isinstance(groepen, str):
         groepen = [groepen]
     email = payload.get("email") or payload.get("username") or ""
     if not email:
-        abort(401)
+        return None
     return {"email": email, "naam": payload.get("name") or email,
             "rol": _role_for(groepen), "groepen": groepen}
+
+
+def _huidige_gebruiker(dev_auth: bool) -> dict[str, Any] | None:
+    if dev_auth:
+        rol = os.environ.get("DEV_ROLE", "it")
+        return {"email": os.environ.get("DEV_USER", "dev@innovatech.example"),
+                "naam": "Dev-gebruiker", "rol": rol, "groepen": [f"portal-{rol}"]}
+    if session.get("gebruiker"):
+        return session["gebruiker"]
+    token = request.headers.get("x-amzn-oidc-accesstoken", "")
+    return _gebruiker_van_payload(_jwt_payload(token))
+
+
+def _exchange_code(domain: str, client_id: str, client_secret: str,
+                   redirect_uri: str, code: str) -> dict[str, Any]:
+    data = urllib.parse.urlencode({
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "redirect_uri": redirect_uri,
+        "code": code,
+    }).encode()
+    verzoek = urllib.request.Request(
+        f"{domain.rstrip('/')}/oauth2/token", data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    with urllib.request.urlopen(verzoek, timeout=15) as antwoord:
+        return json.loads(antwoord.read().decode())
 
 
 def create_app(database_url: str | None = None, seed_demo: bool | None = None,
@@ -146,6 +170,11 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
     app.config["CSRF_ENABLED"] = os.environ.get("CSRF_ENABLED", "true").lower() != "false"
     app.config["DEV_AUTH"] = (os.environ.get("DEV_AUTH", "false").lower() == "true") \
         if dev_auth is None else dev_auth
+    app.config["COGNITO_DOMAIN"] = os.environ.get("COGNITO_DOMAIN", "").rstrip("/")
+    app.config["COGNITO_CLIENT_ID"] = os.environ.get("COGNITO_CLIENT_ID", "")
+    app.config["COGNITO_CLIENT_SECRET"] = os.environ.get("COGNITO_CLIENT_SECRET", "")
+    app.config["COGNITO_REDIRECT_URI"] = os.environ.get(
+        "COGNITO_REDIRECT_URI", "http://localhost:8081/oauth2/idpresponse")
 
     url = database_url or _database_url()
     engine_kwargs = {"pool_pre_ping": True, "future": True}
@@ -179,10 +208,17 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
 
     @app.before_request
     def _voor_elk_verzoek():
-        if request.path in ("/healthz", "/readyz", "/metrics", "/api/v1/health"):
+        publiek = ("/healthz", "/readyz", "/metrics", "/api/v1/health",
+                   "/login", "/oauth2/idpresponse", "/logout")
+        if request.path in publiek or request.path.startswith("/static/"):
             g.user = {"email": "system", "naam": "system", "rol": "system", "groepen": []}
             return
-        g.user = _huidige_gebruiker(bool(app.config["DEV_AUTH"]))
+        gebruiker = _huidige_gebruiker(bool(app.config["DEV_AUTH"]))
+        if gebruiker is None:
+            if request.path.startswith("/api/"):
+                abort(401)
+            return redirect(url_for("login", next=request.full_path))
+        g.user = gebruiker
         if request.method == "POST" and app.config["CSRF_ENABLED"]:
             verwacht = session.get("csrf")
             gekregen = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
@@ -219,6 +255,50 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             "correlatie_id": m.correlatie_id, "fout": m.fout,
             "aangemaakt": m.aangemaakt.isoformat() if m.aangemaakt else None,
         }
+
+    @app.get("/login")
+    def login():
+        domain = app.config["COGNITO_DOMAIN"]
+        client_id = app.config["COGNITO_CLIENT_ID"]
+        if not domain or not client_id:
+            abort(500, "Cognito is niet geconfigureerd")
+        state = secrets.token_urlsafe(24)
+        session["oidc_state"] = state
+        session["oidc_next"] = request.args.get("next") or url_for("dashboard")
+        params = urllib.parse.urlencode({
+            "client_id": client_id,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "redirect_uri": app.config["COGNITO_REDIRECT_URI"],
+            "state": state,
+        })
+        return redirect(f"{domain}/oauth2/authorize?{params}")
+
+    @app.get("/oauth2/idpresponse")
+    def oauth2_callback():
+        if request.args.get("state") != session.get("oidc_state"):
+            abort(400, "Ongeldige OIDC-state")
+        code = request.args.get("code")
+        if not code:
+            abort(400, "Geen autorisatiecode ontvangen")
+        try:
+            tokens = _exchange_code(
+                app.config["COGNITO_DOMAIN"], app.config["COGNITO_CLIENT_ID"],
+                app.config["COGNITO_CLIENT_SECRET"], app.config["COGNITO_REDIRECT_URI"], code)
+            gebruiker = _gebruiker_van_payload(_jwt_payload(tokens.get("id_token", "")))
+        except Exception:
+            abort(401, "OIDC-login mislukt")
+        if gebruiker is None:
+            abort(401, "Geen geldige gebruiker in het token")
+        session["gebruiker"] = gebruiker
+        session.pop("oidc_state", None)
+        volgende = session.pop("oidc_next", url_for("dashboard"))
+        return redirect(volgende)
+
+    @app.get("/logout")
+    def logout():
+        session.clear()
+        return redirect(url_for("login"))
 
     @app.get("/healthz")
     def healthz():

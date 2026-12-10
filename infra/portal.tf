@@ -18,8 +18,7 @@ locals {
   cognito_pool_id       = local.identity_outputs.cognito_user_pool_id
   cognito_client_id     = local.identity_outputs.cognito_client_id
   cognito_client_secret = local.identity_outputs.cognito_client_secret
-  cognito_domain_prefix = split(".auth.", replace(local.identity_outputs.cognito_domain, "https://", ""))[0]
-  cognito_pool_arn      = "arn:aws:cognito-idp:${var.aws_region}:${data.aws_caller_identity.current.account_id}:userpool/${local.cognito_pool_id}"
+  cognito_domain        = local.identity_outputs.cognito_domain
 }
 
 resource "random_password" "portal_csrf" {
@@ -35,6 +34,16 @@ resource "aws_secretsmanager_secret" "portal_csrf" {
 resource "aws_secretsmanager_secret_version" "portal_csrf" {
   secret_id     = aws_secretsmanager_secret.portal_csrf.id
   secret_string = jsonencode({ password = random_password.portal_csrf.result })
+}
+
+resource "aws_secretsmanager_secret" "portal_oidc" {
+  name                    = "${local.name}/portal-oidc"
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "portal_oidc" {
+  secret_id     = aws_secretsmanager_secret.portal_oidc.id
+  secret_string = jsonencode({ client_secret = local.cognito_client_secret })
 }
 
 resource "aws_ecr_repository" "portal" {
@@ -144,44 +153,8 @@ resource "aws_lb_listener" "portal" {
   protocol          = "HTTP"
 
   default_action {
-    type = "fixed-response"
-
-    fixed_response {
-      content_type = "text/plain"
-      message_body = "CS3-portaal: gebruik een geldige route."
-      status_code  = "404"
-    }
-  }
-}
-
-resource "aws_lb_listener_rule" "portal" {
-  listener_arn = aws_lb_listener.portal.arn
-  priority     = 10
-
-  action {
-    type  = "authenticate-cognito"
-    order = 1
-
-    authenticate_cognito {
-      user_pool_arn              = local.cognito_pool_arn
-      user_pool_client_id        = local.cognito_client_id
-      user_pool_domain           = local.cognito_domain_prefix
-      session_cookie_name        = "CS3PortalAuth"
-      scope                      = "openid email profile"
-      on_unauthenticated_request = "authenticate"
-    }
-  }
-
-  action {
     type             = "forward"
-    order            = 2
     target_group_arn = aws_lb_target_group.portal.arn
-  }
-
-  condition {
-    path_pattern {
-      values = ["/*"]
-    }
   }
 }
 
@@ -212,12 +185,16 @@ resource "aws_ecs_task_definition" "portal" {
         { name = "SEED_DEMO", value = "true" },
         { name = "DEV_AUTH", value = "false" },
         { name = "CSRF_ENABLED", value = "true" },
+        { name = "COGNITO_DOMAIN", value = local.cognito_domain },
+        { name = "COGNITO_CLIENT_ID", value = local.cognito_client_id },
+        { name = "COGNITO_REDIRECT_URI", value = "http://localhost:8081/oauth2/idpresponse" },
       ]
 
       secrets = [
         { name = "DB_USER", valueFrom = "${aws_secretsmanager_secret.web_db.arn}:username::" },
         { name = "DB_PASSWORD", valueFrom = "${aws_secretsmanager_secret.web_db.arn}:password::" },
         { name = "SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.portal_csrf.arn}:password::" },
+        { name = "COGNITO_CLIENT_SECRET", valueFrom = "${aws_secretsmanager_secret.portal_oidc.arn}:client_secret::" },
       ]
 
       logConfiguration = {
@@ -266,7 +243,7 @@ resource "aws_ecs_service" "portal" {
   }
 
   depends_on = [
-    aws_lb_listener_rule.portal,
+    aws_lb_listener.portal,
     aws_iam_role_policy.ecs_execution_secrets,
   ]
 

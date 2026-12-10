@@ -113,6 +113,7 @@ class PortaalTest(unittest.TestCase):
             "afdeling": "IT", "rol": "developer",
         })
         self.assertEqual(antwoord.status_code, 400)
+        app.extensions["engine"].dispose()
 
     def test_api_health_en_rollen(self) -> None:
         self.assertEqual(self.client.get("/api/v1/health").get_json()["status"], "ok")
@@ -126,7 +127,22 @@ class AuthTest(unittest.TestCase):
                              seed_demo=False, dev_auth=False)
             client = app.test_client()
             self.assertEqual(client.get("/healthz").status_code, 200)
-            self.assertEqual(client.get("/").status_code, 401)
+            self.assertEqual(client.get("/").status_code, 302)
+            self.assertEqual(client.get("/api/v1/employees").status_code, 401)
+            app.extensions["engine"].dispose()
+
+    def test_login_redirect_naar_cognito(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {
+                "COGNITO_DOMAIN": "https://cs3-test.auth.eu-central-1.amazoncognito.com",
+                "COGNITO_CLIENT_ID": "abc123",
+            }):
+                app = create_app(database_url=f"sqlite:///{Path(tmp) / 'y.db'}",
+                                 seed_demo=False, dev_auth=False)
+            client = app.test_client()
+            antwoord = client.get("/login")
+            self.assertEqual(antwoord.status_code, 302)
+            self.assertIn("/oauth2/authorize", antwoord.headers["Location"])
             app.extensions["engine"].dispose()
 
 

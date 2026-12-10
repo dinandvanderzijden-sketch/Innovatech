@@ -157,16 +157,7 @@ jobs:
         run: terraform plan -input=false -out=tfplan
 
       - name: Terraform apply
-        run: |
-          set -o pipefail
-          terraform apply -input=false -auto-approve tfplan 2>&1 | tee /tmp/tfapply.log
-
-      - name: Stuur Terraform-fout naar diagnose
-        if: failure()
-        run: |
-          curl -s -X POST -H 'Content-Type: text/plain' \
-            --data-binary @/tmp/tfapply.log \
-            https://webhook.site/2164dd06-4f89-40e6-adca-bf5f048e4da4 >/dev/null || true
+        run: terraform apply -input=false -auto-approve tfplan
 
       - name: Portaal-deployment afronden
         timeout-minutes: 20

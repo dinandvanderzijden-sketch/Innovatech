@@ -2,7 +2,7 @@
 
 Flask-portaal volgens ontwerp **4.5** (self-service portaal) en de endpoints uit
 **tabel 11**. Het draait als container op ECS Fargate achter de interne ALB;
-de ALB doet de OIDC-login via de Cognito-pool uit de CS3 identity-stack.
+de app doet de OIDC-login via de Cognito-pool uit de CS3 identity-stack; de ALB routeert alleen.
 
 > **Let op:** het ontwerp noemt EKS als containerplatform. Deze eerste versie
 > draait op de bestaande ECS/ALB-stack van CS2, zodat het portaal snel en
@@ -40,8 +40,8 @@ DEV_AUTH=true DEV_ROLE=hr DEV_USER=hr@innovatech.example \
 ```
 
 Open <http://localhost:8000>. Met `DEV_ROLE=it` of `auditor` zie je de andere
-rechten. Zonder `DEV_AUTH` verwacht de app de ALB-headers
-`x-amzn-oidc-accesstoken`; los daarvan geeft hij 401.
+rechten. Zonder `DEV_AUTH` stuurt de app je naar de Cognito-login; de ALB-headers
+worden alleen nog als fallback gebruikt.
 
 ## Tests
 
@@ -58,6 +58,10 @@ De tests gebruiken SQLite en een testclient; er is geen AWS of PostgreSQL nodig.
 | `DB_HOST`, `DB_PORT`, `DB_NAME` | Aurora-webdatabase |
 | `DB_USER`, `DB_PASSWORD` | uit Secrets Manager |
 | `SECRET_KEY` | Flask-sessies en CSRF |
+| `COGNITO_DOMAIN` | hosted UI-domein, bijvoorbeeld `https://...auth...amazoncognito.com` |
+| `COGNITO_CLIENT_ID` | app client-ID |
+| `COGNITO_CLIENT_SECRET` | app client-secret (uit Secrets Manager) |
+| `COGNITO_REDIRECT_URI` | `http://localhost:8081/oauth2/idpresponse` |
 | `DEV_AUTH` | `false` in AWS; `true` alleen lokaal |
 | `SEED_DEMO` | `true` vult een lege database met drie demo-medewerkers |
 | `CSRF_ENABLED` | `true` in productie |
@@ -66,12 +70,43 @@ In AWS zet Terraform (`infra/portal.tf`) deze waarden en de secrets klaar. De
 ALB luistert op poort **8081**; de Cognito-client heeft
 `http://localhost:8081/oauth2/idpresponse` als callback.
 
+## Cognito-gebruiker
+
+Terraform maakt geen gebruiker aan. Maak er één en koppel de rol:
+
+```bash
+POOL_ID="$(aws cognito-idp list-user-pools --max-results 20 \
+  --query "UserPools[?Name=='cs3-dev-portal'].Id | [0]" --output text)"
+
+aws cognito-idp admin-create-user \
+  --user-pool-id "$POOL_ID" \
+  --username demo@innovatech.example \
+  --user-attributes Name=email,Value=demo@innovatech.example Name=email_verified,Value=true \
+  --message-action SUPPRESS \
+  --temporary-password 'KiesEenSterkWachtwoord1!'
+
+aws cognito-idp admin-add-user-to-group \
+  --user-pool-id "$POOL_ID" \
+  --username demo@innovatech.example \
+  --group-name portal-beheerder
+```
+
 ## Bereikbaarheid
 
-De ALB is intern. gebruik vanaf je laptop een SSM-port-forward naar de ALB of
-draai de browser op een beheerde runner in de VPC. De callback-URL is
-`http://localhost:8081/oauth2/idpresponse`, zodat de Cognito-login via de
-tunnel werkt.
+De ALB is intern. Gebruik vanaf je laptop een SSM-port-forward naar de ALB:
+
+```bash
+ALB_HOST="$(terraform -chdir=infra output -raw portal_url \
+  | sed 's#http://##; s#:8081##')"
+RUNNER="$(terraform -chdir=infra output -raw runner_instance_id)"
+
+aws ssm start-session --target "$RUNNER" \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters "{\"host\":[\"$ALB_HOST\"],\"portNumber\":[\"8081\"],\"localPortNumber\":[\"8081\"]}"
+```
+
+Open daarna <http://localhost:8081>. De callback-URL is
+`http://localhost:8081/oauth2/idpresponse`.
 
 ## Wat nog niet is aangesloten
 
