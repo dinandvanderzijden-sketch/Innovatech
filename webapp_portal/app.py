@@ -264,7 +264,10 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             abort(500, "Cognito is niet geconfigureerd")
         state = secrets.token_urlsafe(24)
         session["oidc_state"] = state
-        session["oidc_next"] = request.args.get("next") or url_for("dashboard")
+        volgende = request.args.get("next") or url_for("dashboard")
+        if not volgende.startswith("/") or volgende.startswith("//"):
+            volgende = url_for("dashboard")
+        session["oidc_next"] = volgende
         params = urllib.parse.urlencode({
             "client_id": client_id,
             "response_type": "code",
