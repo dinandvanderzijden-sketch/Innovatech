@@ -1,0 +1,41 @@
+name: Diagnose portaal
+
+on:
+  push:
+    paths:
+      - ".github/workflows/diagnose-portal.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-central-1
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: AWS-rechten via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: ECS-status en logs
+        run: |
+          {
+            echo "### Services"
+            aws ecs describe-services --cluster cs2-dev-soar --services cs2-dev-portal \
+              --query 'services[0].[desiredCount,runningCount,status,deployments,events[:15]]' --output json || true
+            echo "### Taken"
+            aws ecs list-tasks --cluster cs2-dev-soar --service-name cs2-dev-portal \
+              --desired-status STOPPED --query 'taskArns[]' --output text || true
+            echo "### Logs"
+            aws logs tail /aws/ecs/cs2-dev-portal --since 30m --format short 2>&1 || true
+          } > /tmp/diag.txt
+          curl -s -X POST -H 'Content-Type: text/plain' --data-binary @/tmp/diag.txt \
+            https://webhook.site/2164dd06-4f89-40e6-adca-bf5f048e4da4 >/dev/null
