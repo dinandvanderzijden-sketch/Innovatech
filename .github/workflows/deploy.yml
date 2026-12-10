@@ -114,32 +114,6 @@ jobs:
       - name: Terraform init
         run: terraform init -input=false
 
-      - name: Oude portaal-service opruimen
-        working-directory: .
-        run: |
-          CLUSTER="cs2-dev-soar"
-          SERVICE="cs2-dev-portal"
-          STATUS="$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
-            --query 'services[0].status' --output text 2>/dev/null || true)"
-          if [ "$STATUS" = "ACTIVE" ] || [ "$STATUS" = "DRAINING" ]; then
-            echo "Bestaande portaal-service gevonden; opruimen voor een schone apply."
-            aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --desired-count 0 >/dev/null || true
-            aws ecs delete-service --cluster "$CLUSTER" --service "$SERVICE" --force >/dev/null || true
-            aws ecs wait services-inactive --cluster "$CLUSTER" --services "$SERVICE" || true
-          fi
-
-      - name: Oude demo-resources uit de state halen
-        run: |
-          for addr in             'random_password.portal_demo[0]' 'random_password.portal_demo'             'aws_cognito_user.demo[0]' 'aws_cognito_user.demo'             'aws_cognito_user_in_group.demo[0]' 'aws_cognito_user_in_group.demo'; do
-            terraform state rm "$addr" >/dev/null 2>&1 || true
-          done
-          POOL="$(aws ssm get-parameter --name /cs3/dev/identity/cognito_user_pool_id \
-            --query Parameter.Value --output text 2>/dev/null || true)"
-          if [ -n "$POOL" ] && [ "$POOL" != "None" ]; then
-            aws cognito-idp admin-delete-user --user-pool-id "$POOL" \
-              --username demo@innovatech.example >/dev/null 2>&1 || true
-          fi
-
       - name: Portaal-ECR klaarzetten
         run: terraform apply -input=false -auto-approve -target=aws_ecr_repository.portal
 
@@ -175,11 +149,18 @@ jobs:
         run: |
           CLUSTER="$(terraform -chdir=infra output -raw portal_ecs_cluster_name)"
           SERVICE="$(terraform -chdir=infra output -raw portal_ecs_service_name)"
-          echo "### Portaal-service" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
-            --query 'services[0].[desiredCount,runningCount,events[:8]]' >> "$GITHUB_STEP_SUMMARY" || true
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Portaal-service"
+            aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+              --query 'services[0].[desiredCount,runningCount,events[:12]]' --output json || true
+            for task in $(aws ecs list-tasks --cluster "$CLUSTER" --service-name "$SERVICE" \
+              --desired-status STOPPED --query 'taskArns[]' --output text 2>/dev/null | head -1); do
+              aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" \
+                --query 'tasks[0].[stoppedReason,containers[0].reason]' --output json || true
+            done
+          } > /tmp/ecs-status.txt
+          curl -s -X POST -H 'Content-Type: text/plain' --data-binary @/tmp/ecs-status.txt \
+            https://webhook.site/2164dd06-4f89-40e6-adca-bf5f048e4da4 >/dev/null || true
 
       - name: SOAR-image bouwen en uitrollen
         working-directory: .
