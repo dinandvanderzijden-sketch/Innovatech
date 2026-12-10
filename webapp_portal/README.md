@@ -66,16 +66,32 @@ In AWS zet Terraform (`infra/portal.tf`) deze waarden en de secrets klaar. De
 ALB luistert op poort **8081**; de Cognito-client heeft
 `http://localhost:8081/oauth2/idpresponse` als callback.
 
-## Demo-login
+## Toegang
 
-Terraform maakt een demo-Cognito-gebruiker aan:
+De ALB doet de login via Cognito. Er wordt geen gebruiker automatisch
+aangemaakt. Maak er één in de Cognito-console of via de CLI en voeg die toe aan
+`portal-beheerder` (of `portal-hr`, `portal-auditor`):
 
-- e-mail: `demo@innovatech.example`
-- groep: `portal-beheerder`
-- wachtwoord: `terraform -chdir=infra output -raw portal_demo_password`
+```bash
+POOL_ID="$(aws cognito-idp list-user-pools --max-results 20 \
+  --query "UserPools[?Name=='cs3-dev-portal'].Id | [0]" --output text)"
 
-De gebruiker wordt aangemaakt met `message_action = "SUPPRESS"`; er wordt dus
-geen mail verstuurd. Voor productie zet je `create_demo_portal_user = false`.
+aws cognito-idp admin-create-user \
+  --user-pool-id "$POOL_ID" \
+  --username demo@innovatech.example \
+  --user-attributes Name=email,Value=demo@innovatech.example Name=email_verified,Value=true \
+  --message-action SUPPRESS \
+  --temporary-password 'KiesEenSterkWachtwoord1!'
+
+aws cognito-idp admin-add-user-to-group \
+  --user-pool-id "$POOL_ID" \
+  --username demo@innovatech.example \
+  --group-name portal-beheerder
+```
+
+Zet Identity Center aan en federationeer het met Cognito als je de echte
+Identity Center-gebruikers wilt gebruiken; dan is handmatige gebruikersaanmaak
+niet nodig.
 
 ## Bereikbaarheid
 

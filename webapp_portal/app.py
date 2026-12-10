@@ -129,10 +129,12 @@ def _huidige_gebruiker(dev_auth: bool) -> dict[str, Any]:
                 "naam": "Dev-gebruiker", "rol": rol, "groepen": [f"portal-{rol}"]}
     token = request.headers.get("x-amzn-oidc-accesstoken", "")
     payload = _jwt_payload(token)
-    groepen = payload.get("cognito:groups", [])
+    data = _jwt_payload(request.headers.get("x-amzn-oidc-data", ""))
+    groepen = payload.get("cognito:groups") or data.get("cognito:groups", [])
     if isinstance(groepen, str):
         groepen = [groepen]
-    email = payload.get("email") or payload.get("username") or ""
+    email = (payload.get("email") or payload.get("username")
+             or data.get("email") or data.get("username") or "")
     if not email:
         abort(401)
     return {"email": email, "naam": payload.get("name") or email,
