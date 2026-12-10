@@ -34,6 +34,12 @@ jobs:
             echo "### Taken"
             aws ecs list-tasks --cluster cs2-dev-soar --service-name cs2-dev-portal \
               --desired-status STOPPED --query 'taskArns[]' --output text || true
+            echo "### DB-security-group"
+            DB_SG="$(aws rds describe-db-clusters --db-cluster-identifier cs2-dev-web-aurora \
+              --query 'DBClusters[0].VpcSecurityGroups[0].VpcSecurityGroupId' --output text 2>/dev/null || true)"
+            echo "DB_SG=$DB_SG"
+            aws ec2 describe-security-groups --group-ids "$DB_SG" \
+              --query 'SecurityGroups[0].IpPermissions' --output json 2>&1 || true
             echo "### Logs"
             aws logs tail /aws/ecs/cs2-dev-portal --since 30m --format short 2>&1 || true
           } > /tmp/diag.txt
