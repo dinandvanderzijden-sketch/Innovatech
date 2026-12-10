@@ -124,6 +124,16 @@ resource "aws_security_group_rule" "portal_db_ingress" {
   source_security_group_id = aws_security_group.portal.id
 }
 
+resource "aws_security_group_rule" "portal_db_cidr" {
+  type              = "ingress"
+  description       = "Portaal-subnetten naar de Aurora-webdatabase"
+  from_port         = 5432
+  to_port           = 5432
+  protocol          = "tcp"
+  security_group_id = aws_security_group.web_db.id
+  cidr_blocks       = local.platform_app_cidrs
+}
+
 resource "aws_lb_target_group" "portal" {
   name        = "${local.name}-portal"
   port        = 8000
