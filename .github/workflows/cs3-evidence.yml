@@ -1,4 +1,4 @@
-name: CS3 bewijs ophalen # v2
+name: CS3 bewijs ophalen
 
 on:
   push:
@@ -28,30 +28,25 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
           aws-region: ${{ env.AWS_REGION }}
-      - name: Diagnose workflow
+      - name: Nieuwste bewijs
         working-directory: infra
         run: |
           {
             terraform init -input=false >/dev/null 2>&1
-            SM=$(terraform output -raw cs3_lifecycle_state_machine_arn)
-            echo "=== laatste executie ==="
-            ARN=$(aws stepfunctions list-executions --state-machine-arn "$SM" --max-results 1 \
-              --query 'executions[0].executionArn' --output text)
-            echo "$ARN"
-            aws stepfunctions get-execution-history --execution-arn "$ARN" --reverse-order \
-              --max-items 20 --query 'events[].[type,id,executionFailedEventDetails,lambdaFunctionFailedEventDetails,taskFailedEventDetails,stateEnteredEventDetails.name]' --output json | head -120 || true
-            echo "=== lifecycle logs ==="
-            for LG in /aws/lambda/cs2-dev-cs3-lifecycle /aws/lambda/cs2-dev-cs3-smoke; do
-              echo "--- $LG ---"
-              STREAM=$(aws logs describe-log-streams --log-group-name "$LG" --order-by LastEventTime --descending --max-items 1 --query 'logStreams[0].logStreamName' --output text 2>/dev/null)
-              echo "stream=$STREAM"
-              if [ -n "$STREAM" ] && [ "$STREAM" != "None" ]; then
-                aws logs get-log-events --log-group-name "$LG" --log-stream-name "$STREAM" --start-from-head \
-                  --query 'events[].message' --output text 2>&1 | tail -80 || true
-              fi
-            done
-            echo "=== outbox rule targets ==="
-            aws events list-targets-by-rule --rule cs2-dev-cs3-lifecycle-requested --event-bus-name cs2-dev-cs3-lifecycle --output json || true
+            BUCKET=$(terraform output -raw artifacts_bucket)
+            echo "=== lijst ==="
+            aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" | tail -8 || true
+            KEY=$(aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" | sort -k1,2 | tail -1 | awk '{print $4}')
+            echo "=== nieuwste: $KEY ==="
+            if [ -n "$KEY" ]; then
+              aws s3 cp "s3://$BUCKET/reports/cs3-smoke/$KEY" - || true
+            fi
+            echo "=== executies ==="
+            aws stepfunctions list-executions --state-machine-arn "$(terraform output -raw cs3_lifecycle_state_machine_arn)" \
+              --max-results 4 --query 'executions[].[name,status,startDate,stopDate]' --output text || true
+            echo "=== instances ==="
+            aws ec2 describe-instances --filters Name=tag:CS3Workspace,Values=true \
+              --query 'Reservations[].Instances[].[InstanceId,State.Name,InstanceType]' --output text || true
           } > /tmp/rapport.txt 2>&1
           tail -c 12000 /tmp/rapport.txt
       - name: Annotatie
