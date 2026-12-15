@@ -29,10 +29,12 @@ resource "aws_secretsmanager_secret_version" "hr_db" {
 }
 
 resource "aws_db_subnet_group" "hr" {
-  name       = "${local.name}-hr"
+  # Nieuwe naam: een DB-subnetgroep kan niet van VPC wisselen. De oude groep
+  # (cs2-dev-hr in de Workload-VPC) wordt hierdoor vervangen.
+  name       = "${local.name}-hr-platform"
   subnet_ids = [for k, v in local.platform_subnets : aws_subnet.platform[k].id if v.tier == "data"]
 
-  tags = { Name = "${local.name}-hr" }
+  tags = { Name = "${local.name}-hr-platform" }
 }
 
 resource "aws_security_group" "hr_db" {
