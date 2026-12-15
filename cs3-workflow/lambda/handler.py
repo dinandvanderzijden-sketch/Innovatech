@@ -669,6 +669,7 @@ class Workflow:
         self.db.update_employee(ctx["employee_id"], status=nieuwe_status,
                                 correlation_id=ctx["correlation_id"], error=None)
         self._audit(ctx, "workflow_gestart", detail={"kind": kind, "rol": rol})
+        self.db.set_job_step(ctx["job_id"], "gevalideerd")
         return {**ctx, "kind": kind, "role": rol, "email": medewerker["email"],
                 "first_name": medewerker.get("first_name", ""),
                 "last_name": medewerker.get("last_name", ""),
