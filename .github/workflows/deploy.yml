@@ -65,6 +65,9 @@ jobs:
       - name: Workflow-tests
         run: python -m unittest discover -s cs3-workflow/tests -v
 
+      - name: Lambda-syntax controleren
+        run: python -m py_compile cs3-workflow/lambda/handler.py cs3-workflow/lambda/smoke.py
+
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.15.9"
@@ -132,6 +135,12 @@ jobs:
           docker push "$REPO:$GITHUB_SHA"
           docker push "$REPO:latest"
 
+      - name: Lambda-afhankelijkheden bundelen
+        working-directory: .
+        run: |
+          rm -rf cs3-workflow/lambda/vendor
+          python3 -m pip install --quiet --target cs3-workflow/lambda/vendor -r cs3-workflow/requirements.txt
+
       - name: Terraform plan
         run: terraform plan -input=false -out=tfplan
 
@@ -188,20 +197,45 @@ jobs:
         run: ./scripts/build_codebuild.sh
 
       - name: CS3 end-to-end smoke (T-01/T-02)
+        id: cs3_smoke
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 16
         working-directory: .
         run: |
-          python3 -m venv /tmp/smoke-venv
-          /tmp/smoke-venv/bin/pip install --quiet boto3
-          export AWS_REGION="$AWS_REGION"
-          export HR_CLUSTER_ARN="$(terraform -chdir=infra output -raw hr_db_arn)"
-          export HR_SECRET_ARN="$(terraform -chdir=infra output -raw hr_db_secret_arn)"
-          export STATE_MACHINE_ARN="$(terraform -chdir=infra output -raw cs3_lifecycle_state_machine_arn)"
-          export EVENT_BUS_NAME="$(terraform -chdir=infra output -raw cs3_lifecycle_event_bus)"
-          export ARTIFACTS_BUCKET="$(terraform -chdir=infra output -raw artifacts_bucket)"
-          export COGNITO_POOL_ID="$(terraform -chdir=infra output -raw cognito_user_pool_id)"
-          /tmp/smoke-venv/bin/python scripts/cs3_smoke.py
+          FN="$(terraform -chdir=infra output -raw cs3_smoke_lambda_name)"
+          aws lambda invoke --function-name "$FN" \
+            --cli-binary-format raw-in-base64-out \
+            --payload '{}' /tmp/smoke-result.json >/tmp/smoke-invoke.txt 2>&1 || true
+          cat /tmp/smoke-invoke.txt
+          cat /tmp/smoke-result.json
+          python3 - <<'PY'
+          import json, os, urllib.parse
+          from pathlib import Path
+          pad = Path('/tmp/smoke-result.json')
+          try:
+              data = json.loads(pad.read_text()) if pad.exists() else {}
+          except Exception as exc:
+              data = {"resultaat": "mislukt", "fout": f"ongeldige Lambda-output: {exc}"}
+          body = data.get("bewijs") or data
+          resultaat = data.get("resultaat") or body.get("resultaat") or "onbekend"
+          samenvatting = os.environ.get("GITHUB_STEP_SUMMARY")
+          if samenvatting:
+              with open(samenvatting, "a", encoding="utf-8") as f:
+                  f.write("### CS3 end-to-end smoke (T-01/T-02)\n\n")
+                  f.write(f"- Resultaat: **{resultaat}**\n")
+                  f.write(f"- Medewerker-ID: {data.get('employee_id', body.get('employee_id', '—'))}\n")
+                  f.write(f"- Werkplek: {data.get('workspace_id', body.get('workspace_id', '—'))}\n")
+                  if data.get("bewijs_sleutel") or body.get("bewijs_sleutel"):
+                      f.write(f"- Bewijs: `{data.get('bewijs_sleutel') or body.get('bewijs_sleutel')}`\n")
+                  if data.get("fout") or body.get("fout"):
+                      f.write(f"- Fout: `{data.get('fout') or body.get('fout')}`\n")
+                  f.write("\n")
+          tekst = json.dumps(data, ensure_ascii=False, default=str)[:4000]
+          niveau = "warning" if resultaat == "geslaagd" else "error"
+          print(f"::{niveau} title=CS3 smoke ({resultaat})::" + urllib.parse.quote(tekst, safe=''))
+          if resultaat != "geslaagd":
+              raise SystemExit(1)
+          PY
 
       - name: Samenvatting
         working-directory: .

@@ -15,6 +15,30 @@ resource "aws_cloudwatch_log_group" "cs3_lifecycle" {
   tags              = { Name = "${local.name}-cs3-lifecycle", Component = "cs3-workflow" }
 }
 
+resource "aws_security_group" "cs3_lifecycle" {
+  name        = "${local.name}-cs3-lifecycle"
+  description = "CS3 lifecycle-Lambda's: HTTPS naar AWS-API's via NAT en PostgreSQL naar de HR-database"
+  vpc_id      = aws_vpc.platform.id
+
+  egress {
+    description = "HTTPS naar AWS APIs (Cognito, EC2, SSM, S3, SNS, SQS, EventBridge, Secrets Manager)"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "PostgreSQL naar de CS3 HR-database"
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = [for k, v in local.platform_subnets : v.cidr if v.tier == "data"]
+  }
+
+  tags = { Name = "${local.name}-cs3-lifecycle", Component = "cs3-workflow" }
+}
+
 resource "aws_sqs_queue" "cs3_lifecycle_dlq" {
   name                       = "${local.name}-cs3-lifecycle-dlq"
   message_retention_seconds  = 1209600
@@ -48,22 +72,23 @@ data "aws_iam_policy_document" "cs3_lifecycle" {
   }
 
   statement {
-    sid    = "HrDatabaseDataApi"
-    effect = "Allow"
-    actions = [
-      "rds-data:ExecuteStatement",
-      "rds-data:BatchExecuteStatement",
-      "rds-data:BeginTransaction",
-      "rds-data:CommitTransaction",
-      "rds-data:RollbackTransaction",
-    ]
-    resources = [aws_rds_cluster.hr.arn]
-  }
-
-  statement {
     sid       = "HrDatabaseSecret"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.hr_db.arn]
+  }
+
+  statement {
+    sid    = "VpcNetworkInterfaces"
+    effect = "Allow"
+    actions = [
+      "ec2:CreateNetworkInterface",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DeleteNetworkInterface",
+      "ec2:AssignPrivateIpAddresses",
+      "ec2:UnassignPrivateIpAddresses",
+      "ec2:DescribeSubnets",
+    ]
+    resources = ["*"]
   }
 
   statement {
@@ -176,11 +201,17 @@ resource "aws_lambda_function" "cs3_lifecycle" {
 
   source_code_hash = data.archive_file.cs3_lifecycle.output_base64sha256
 
+  vpc_config {
+    subnet_ids         = [for k, v in local.platform_subnets : aws_subnet.platform[k].id if v.tier == "data"]
+    security_group_ids = [aws_security_group.cs3_lifecycle.id]
+  }
+
   environment {
     variables = {
-      HR_CLUSTER_ARN              = aws_rds_cluster.hr.arn
+      HR_DB_HOST                  = aws_rds_cluster.hr.endpoint
+      HR_DB_PORT                  = "5432"
+      HR_DB_NAME                  = "hr"
       HR_SECRET_ARN               = aws_secretsmanager_secret.hr_db.arn
-      HR_DATABASE                 = "hr"
       COGNITO_POOL_ID             = local.cognito_pool_id
       AUDIT_BUCKET                = local.identity_outputs.audit_bucket
       AUDIT_PREFIX                = "audit/"
@@ -203,6 +234,7 @@ resource "aws_lambda_function" "cs3_lifecycle" {
   depends_on = [
     aws_iam_role_policy.cs3_lifecycle,
     aws_cloudwatch_log_group.cs3_lifecycle,
+    aws_vpc_endpoint.s3_platform,
   ]
 
   tags = { Name = "${local.name}-cs3-lifecycle", Component = "cs3-workflow" }

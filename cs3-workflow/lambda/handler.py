@@ -19,10 +19,15 @@ import datetime as dt
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+_VENDOR = Path(__file__).with_name("vendor")
+if _VENDOR.exists() and str(_VENDOR) not in sys.path:
+    sys.path.insert(0, str(_VENDOR))
 
 
 # --------------------------------------------------------------------------- fouten
@@ -159,43 +164,81 @@ def _parameter(naam: str, waarde: Any) -> dict[str, Any]:
     return {"name": naam, "value": veld}
 
 
-class DataApiDb:
-    """Database-toegang via de Aurora RDS Data API (alleen boto3 nodig)."""
+class PgDb:
+    """Directe TLS-verbinding met Aurora PostgreSQL via pg8000.
 
-    def __init__(self, cluster_arn: str, secret_arn: str, database: str = "hr",
-                 client: Any = None):
-        self.cluster_arn = cluster_arn
-        self.secret_arn = secret_arn
+    De RDS Data API is in dit AWS-account door een SCP geblokkeerd
+    (rds-data:ExecuteStatement), daarom draait de Lambda in de VPC en verbindt
+    hij rechtstreeks met de HR-database. De referenties komen uit Secrets Manager.
+    """
+
+    def __init__(self, host: str, port: int, database: str, secret_arn: str,
+                 secret_client: Any = None, connect_fn: Any = None):
+        self.host = host
+        self.port = int(port)
         self.database = database
-        if client is None:
+        self.secret_arn = secret_arn
+        self._conn: Any = None
+        if secret_client is None:
             import boto3
-            client = boto3.client("rds-data", region_name=os.environ.get("AWS_REGION", "eu-central-1"))
-        self.client = client
+            secret_client = boto3.client("secretsmanager", region_name=os.environ.get("AWS_REGION", "eu-central-1"))
+        geheim = json.loads(secret_client.get_secret_value(SecretId=secret_arn)["SecretString"])
+        self.user = geheim["username"]
+        self.password = geheim["password"]
+        if connect_fn is None:
+            import pg8000.dbapi as connect_fn  # type: ignore[no-redef]
+            self._connect_fn = connect_fn.connect
+        else:
+            self._connect_fn = connect_fn
 
-    def _uitvoeren(self, sql: str, params: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], int]:
-        kwargs: dict[str, Any] = {
-            "resourceArn": self.cluster_arn,
-            "secretArn": self.secret_arn,
-            "database": self.database,
-            "sql": sql,
-            "includeResultMetadata": True,
-            "formatRecordsAs": "JSON",
-        }
-        if params:
-            kwargs["parameters"] = params
-        antwoord = self.client.execute_statement(**kwargs)
-        ruw = antwoord.get("formattedRecords")
-        rijen = json.loads(ruw) if ruw else []
-        return rijen, int(antwoord.get("numberOfRecordsUpdated", 0))
+    def _verbinding(self) -> Any:
+        if self._conn is None:
+            import ssl
+            context = ssl.create_default_context()
+            # RDS gebruikt het Amazon RDS CA-bundel; versleutelen zonder
+            # hostname-verificatie is de demo-keuze binnen de private VPC.
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            self._conn = self._connect_fn(
+                user=self.user, password=self.password, host=self.host,
+                port=self.port, database=self.database,
+                ssl_context=context, timeout=15,
+            )
+        return self._conn
+
+    def _query(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        conn = self._verbinding()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sql, params)
+            if cursor.description:
+                kolommen = [d[0] for d in cursor.description]
+                rijen = [dict(zip(kolommen, rij)) for rij in cursor.fetchall()]
+            else:
+                rijen = []
+            conn.commit()
+            return rijen
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            finally:
+                self._conn = None
 
     def get_employee(self, medewerker_id: int) -> dict[str, Any] | None:
-        rijen, _ = self._uitvoeren(
+        rijen = self._query(
             """SELECT e.id, e.email, e.first_name, e.last_name, e.department,
                       r.name AS role, e.status, e.start_date, e.end_date,
                       e.idp_user_id, e.workspace_id, e.correlation_id, e.error
                FROM employees e JOIN roles r ON r.id = e.role_id
-               WHERE e.id = :employee_id""",
-            [_parameter("employee_id", int(medewerker_id))],
+               WHERE e.id = %s""",
+            (int(medewerker_id),),
         )
         if not rijen:
             return None
@@ -204,82 +247,78 @@ class DataApiDb:
         return rij
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
-        rijen, _ = self._uitvoeren(
+        rijen = self._query(
             """SELECT id::text AS id, employee_id, kind, status, current_step,
                       attempts, correlation_id, event_sent
-               FROM provisioning_jobs WHERE id = CAST(:job_id AS uuid)""",
-            [_parameter("job_id", str(job_id))],
+               FROM provisioning_jobs WHERE id = %s::uuid""",
+            (str(job_id),),
         )
         if not rijen:
             return None
         rij = rijen[0]
+        rij["id"] = str(rij["id"])
         rij["employee_id"] = int(rij["employee_id"])
         return rij
 
     def claim_job(self, job_id: str, stap: str) -> bool:
-        rijen, _ = self._uitvoeren(
+        rijen = self._query(
             """UPDATE provisioning_jobs
-               SET status = 'RUNNING', current_step = :stap,
+               SET status = 'RUNNING', current_step = %s,
                    attempts = attempts + 1, started_at = now()
-               WHERE id = CAST(:job_id AS uuid) AND status = 'QUEUED'
+               WHERE id = %s::uuid AND status = 'QUEUED'
                RETURNING id""",
-            [_parameter("job_id", str(job_id)), _parameter("stap", stap)],
+            (stap, str(job_id)),
         )
         return bool(rijen)
 
     def set_job_step(self, job_id: str, stap: str) -> None:
-        self._uitvoeren(
-            """UPDATE provisioning_jobs SET current_step = :stap
-               WHERE id = CAST(:job_id AS uuid)""",
-            [_parameter("job_id", str(job_id)), _parameter("stap", stap)],
+        self._query(
+            """UPDATE provisioning_jobs SET current_step = %s
+               WHERE id = %s::uuid""",
+            (stap, str(job_id)),
         )
 
     def finish_job(self, job_id: str, status: str, stap: str, fout: str | None = None) -> None:
-        self._uitvoeren(
+        self._query(
             """UPDATE provisioning_jobs
-               SET status = :status, current_step = :stap, last_error = :fout,
+               SET status = %s, current_step = %s, last_error = %s,
                    finished_at = now()
-               WHERE id = CAST(:job_id AS uuid)""",
-            [_parameter("job_id", str(job_id)), _parameter("status", status),
-             _parameter("stap", stap), _parameter("fout", fout)],
+               WHERE id = %s::uuid""",
+            (status, stap, fout, str(job_id)),
         )
 
     def update_employee(self, medewerker_id: int, **velden: Any) -> None:
         toegestaan = {"status", "idp_user_id", "workspace_id", "error", "correlation_id"}
         sets: list[str] = []
-        params: list[dict[str, Any]] = [_parameter("employee_id", int(medewerker_id))]
+        params: list[Any] = []
         for sleutel, waarde in velden.items():
             if sleutel not in toegestaan:
                 continue
-            sets.append(f"{sleutel} = :{sleutel}")
-            params.append(_parameter(sleutel, waarde))
+            sets.append(f"{sleutel} = %s")
+            params.append(waarde)
         if not sets:
             return
         sets.append("updated_at = now()")
-        self._uitvoeren(
-            f"UPDATE employees SET {', '.join(sets)} WHERE id = :employee_id", params
-        )
+        params.append(int(medewerker_id))
+        self._query(f"UPDATE employees SET {', '.join(sets)} WHERE id = %s", tuple(params))
 
     def insert_audit(self, medewerker_id: int | None, correlatie_id: str | None,
                      actor: str, actie: str, resultaat: str,
                      detail: dict[str, Any] | None = None) -> None:
-        self._uitvoeren(
+        self._query(
             """INSERT INTO audit_events
                    (actor, action, entity, entity_id, after, correlation_id, result)
-               VALUES (:actor, :actie, 'employee', :entity_id,
-                       CAST(:after AS jsonb), :correlatie_id, :resultaat)""",
-            [
-                _parameter("actor", actor),
-                _parameter("actie", actie),
-                _parameter("entity_id", str(medewerker_id) if medewerker_id is not None else None),
-                _parameter("after", json.dumps(detail or {}, ensure_ascii=False)),
-                _parameter("correlatie_id", correlatie_id),
-                _parameter("resultaat", resultaat),
-            ],
+               VALUES (%s, %s, 'employee', %s, %s::jsonb, %s, %s)""",
+            (
+                actor, actie,
+                str(medewerker_id) if medewerker_id is not None else None,
+                json.dumps(detail or {}, ensure_ascii=False),
+                correlatie_id, resultaat,
+            ),
         )
 
     def pending_outbox(self) -> list[dict[str, Any]]:
-        rijen, _ = self._uitvoeren(
+        rijen = self._query(
             """SELECT id::text AS id, employee_id, kind, correlation_id
                FROM provisioning_jobs
                WHERE status = 'QUEUED' AND event_sent = false
@@ -287,13 +326,14 @@ class DataApiDb:
                ORDER BY created_at LIMIT 20"""
         )
         for rij in rijen:
+            rij["id"] = str(rij["id"])
             rij["employee_id"] = int(rij["employee_id"])
         return rijen
 
     def mark_event_sent(self, job_id: str) -> None:
-        self._uitvoeren(
-            "UPDATE provisioning_jobs SET event_sent = true WHERE id = CAST(:job_id AS uuid)",
-            [_parameter("job_id", str(job_id))],
+        self._query(
+            "UPDATE provisioning_jobs SET event_sent = true WHERE id = %s::uuid",
+            (str(job_id),),
         )
 
 
@@ -896,19 +936,22 @@ class Workflow:
         raise PermanentError(f"Onbekende actie: {actie}")
 
 
-def _data_api_db() -> DataApiDb:
-    cluster = os.environ.get("HR_CLUSTER_ARN", "")
+def _pg_db() -> PgDb:
+    host = os.environ.get("HR_DB_HOST", "")
     secret = os.environ.get("HR_SECRET_ARN", "")
-    if not cluster or not secret:
-        raise PermanentError("HR_CLUSTER_ARN of HR_SECRET_ARN ontbreekt")
-    return DataApiDb(cluster, secret, os.environ.get("HR_DATABASE", "hr"))
+    if not host or not secret:
+        raise PermanentError("HR_DB_HOST of HR_SECRET_ARN ontbreekt")
+    return PgDb(host, os.environ.get("HR_DB_PORT", "5432"),
+                os.environ.get("HR_DB_NAME", "hr"), secret)
 
 
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     actie = event.get("action")
-    if actie in {"publish_outbox", "stop_workspaces", "start_workspaces"}:
-        db = _data_api_db() if actie == "publish_outbox" else None
-        aws = Aws(dict(os.environ))
+    aws = Aws(dict(os.environ))
+    if actie in {"stop_workspaces", "start_workspaces"}:
+        return Workflow(db=None, aws=aws, env=dict(os.environ)).handle(event)
+    db = _pg_db()
+    try:
         return Workflow(db=db, aws=aws, env=dict(os.environ)).handle(event)
-    return Workflow(db=_data_api_db(), aws=Aws(dict(os.environ)),
-                    env=dict(os.environ)).handle(event)
+    finally:
+        db.close()

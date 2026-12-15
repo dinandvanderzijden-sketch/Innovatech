@@ -18,7 +18,7 @@ werkplek geïmplementeerd en via GitHub Actions in AWS uitgerold:
 
 | Ontwerponderdeel | Status | Waar in de code |
 |---|---|---|
-| Netwerk: aparte subnetten voor werkplekken en HR-data in de Workload-VPC | **Gerealiseerd** | `infra/main.tf`, `infra/network.tf` |
+| Netwerk: aparte werkplek-subnetten in de Workload-VPC; HR-database in de Platform-VPC naast het ECS-portaal | **Gerealiseerd** | `infra/main.tf`, `infra/network.tf`, `infra/cs3_database.tf` |
 | Aurora PostgreSQL HR-database (Serverless v2, Multi-AZ, Data API) | **Gerealiseerd** | `infra/cs3_database.tf` |
 | Datamodel ontwerp 4.7 + import-/jobtabellen | **Gerealiseerd** (SQLAlchemy) | `webapp_portal/app.py` |
 | Portaal op ECS/ALB met HR-database, outbox en workflow-koppeling | **Gerealiseerd** | `webapp_portal/`, `infra/portal.tf` |
@@ -38,18 +38,24 @@ AWS-rol `cs2-dev-github`); zie §7 voor de run-ID's en het resultaat.
 ## 2. Wat er in AWS is gebouwd
 
 ### 2.1 Netwerk en segmentatie
-- In de bestaande **Workload-VPC** (`10.20.0.0/16`) zijn de subnetten uit
-  ontwerp 4.1 toegevoegd:
-  - werkplekken: `10.20.80.0/20` en `10.20.96.0/20` (`workspace-a/b`);
-  - HR-data: `10.20.112.0/24` en `10.20.113.0/24` (`hrdata-a/b`).
-- Beide reeksen gebruiken de bestaande private route tabel (NAT + TGW naar de
-  Platform-VPC). De bestaande webserver-subnetten en CS2-resources blijven
-  ongemoeid.
+- In de bestaande **Workload-VPC** (`10.20.0.0/16`) zijn de werkplek-subnetten
+  uit ontwerp 4.1 toegevoegd: `10.20.80.0/20` en `10.20.96.0/20`
+  (`workspace-a/b`), aangesloten op de bestaande private route tabel (NAT +
+  TGW naar de Platform-VPC). De bestaande webserver-subnetten en
+  CS2-resources blijven ongemoeid.
+- De **HR-database** staat in de **Platform-VPC**, in de bestaande private
+  data-subnetten (`10.10.32.0/24`, `10.10.33.0/24`), met een eigen
+  subnetgroep, Security Group en database. Reden: het portaal draait in de demo
+  nog op ECS in de Platform-VPC (niet op EKS in de Workload-VPC) en de door RDS
+  beheerde private hosted zone laat zich niet met een tweede VPC associëren
+  (zie §6). Daarmee is de HR-database weliswaar niet in de Workload-VPC zoals
+  het ontwerp noemt, maar wel volledig privé, gescheiden van de werkplek en
+  alleen bereikbaar vanaf de portaal-subnetten en de beheer-runner.
 - De werkplek-Security-Group heeft **geen inbound-regels** en alleen
   uitgaand HTTPS (443, voor SSM/patching) en DNS (53) naar de VPC-resolver.
 - De HR-database-Security-Group accepteert poort 5432 alleen vanaf de
-  portaal-subnetten in de Platform-VPC en de beheer-runner. De
-  werkplek-subnetten en een on-prem CIDR staan er niet in.
+  portaal-subnetten en de beheer-runner. De werkplek-subnetten en een on-prem
+  CIDR staan er niet in.
 
 ### 2.2 Aurora HR-database (ontwerp 4.7)
 - Nieuw cluster `${local.name}-hr-aurora` (Aurora PostgreSQL, Serverless v2,
@@ -58,9 +64,9 @@ AWS-rol `cs2-dev-github`); zie §7 voor de run-ID's en het resultaat.
 - **RDS Data API** staat aan (`enable_http_endpoint = true`), zodat de
   workflow-Lambda's zonder database-driver en zonder VPC-koppeling dezelfde
   database kunnen bijwerken.
-- De RDS-endpointnaam staat in een private Route 53-hosted zone; die zone is
-  met de Platform-VPC geassocieerd (`aws_route53_zone_association`), zodat het
-  portaal via de TGW de private naam naar het private IP laat wijzen.
+- De database draait in de Platform-VPC, zodat het ECS-portaal de private
+  RDS-endpointnaam direct via de VPC-resolver kan resolven en via de lokale
+  Security-Group-regel kan verbinden.
 
 ### 2.3 Portaal en datamodel
 - Het Flask-portaal gebruikt nu de HR-database in plaats van de web-database.
@@ -217,7 +223,15 @@ EventBridge-bus cs3-lifecycle ──► Step Functions cs3-lifecycle
    `terraform apply` van het cluster en `helm upgrade`. Daarnaast kost de EKS
    control plane ongeveer $73/maand. Dit is de eerstvolgende infrastructuur-stap;
    de applicatie hoeft daarvoor niet te veranderen.
-2. **Identity Center is niet beschikbaar in dit account** (SCP blokkeert
+2. **HR-database staat in de Platform-VPC, niet in de Workload-VPC.** Het
+   ontwerp plaatst Aurora HR in de Workload-VPC (ontwerp 4.1). In de demo
+   draait het portaal echter nog op ECS in de Platform-VPC en de door RDS
+   beheerde private hosted zone laat zich niet met een tweede VPC associëren
+   (`AssociateVPCWithHostedZone` geeft `AccessDenied`). Daarom staat het
+   HR-cluster met eigen subnetgroep, Security Group en database in de
+   Platform-VPC. Zodra het portaal op EKS in de Workload-VPC draait, kan het
+   cluster alsnog naar de Workload-VPC-subnetten worden verplaatst.
+3. **Identity Center is niet beschikbaar in dit account** (SCP blokkeert
    `sso:*`), zoals al gedocumenteerd in `cs3-identity/README.md`. De workflow
    gebruikt daarom de **Cognito-only fallback**: Cognito-gebruikers en groepen
    (`ino-*` en `portal-*`) worden idempotent beheerd. De handmatige
@@ -225,30 +239,30 @@ EventBridge-bus cs3-lifecycle ──► Step Functions cs3-lifecycle
    Identity Center beschikbaar is, kan de accountstap naar de Identity Store
    API worden uitgebreid; de rest van de workflow en het datamodel blijven
    gelijk.
-3. **Databasekolommen**: de ontwerp-DDL gebruikt UUID's voor alle
+4. **Databasekolommen**: de ontwerp-DDL gebruikt UUID's voor alle
    hoofdtabellen. `employees.id` is voor de bestaande portaalcode een
    auto-increment integer gebleven; `roles`/`applications`/
    `provisioning_jobs`/`import_batches` gebruiken UUID's. `start_date` en
    `end_date` zijn als tekst (ISO-datum) opgeslagen, net als in de bestaande
    portaalcode. De functionele velden, constraints en indexen volgen het
    ontwerp.
-4. **Werkplek is een demo-baseline via SSM**, geen volwaardige MDM. De
+5. **Werkplek is een demo-baseline via SSM**, geen volwaardige MDM. De
    golden-AMI-basis is de bestaande AL2023-AMI; baseline en rolapps worden via
    een SSM-shellscript vastgelegd in `/etc/innovatech` en
    `/opt/innovatech/apps`. Voor productie is WorkSpaces + MDM/Ansible het pad
    (ontwerp 4.6); dezelfde workflowstap kan daarvoor een andere adapter krijgen.
-5. **Werkplek stopt bij offboarding**, wordt niet direct beëindigd. De
+6. **Werkplek stopt bij offboarding**, wordt niet direct beëindigd. De
    bewaartermijn (30 dagen snapshot) en het latere beëindigen zijn een
    vervolgstap/opruimtaak; de smoke-test beëindigt zijn eigen testinstantie om
    kosten te beperken.
-6. **Auto stop/start staat op UTC** (18:00 stoppen, 07:00 starten op
+7. **Auto stop/start staat op UTC** (18:00 stoppen, 07:00 starten op
    werkdagen). In Frankfurt is dat 19:00/20:00 respectievelijk 08:00/09:00
    lokale tijd; pas de cron aan als je exacte lokale werktijden wilt. De
    EventBridge-regel is eenvoudig in `infra/cs3_workflow.tf` aan te passen.
-7. **On-prem kant is niet gebouwd** (jouw taak): de AWS-kant is klaar met de
+8. **On-prem kant is niet gebouwd** (jouw taak): de AWS-kant is klaar met de
    import-API en een lege allowlist-variabele voor het on-prem CIDR. Er is
    bewust geen VPN/TGW-attachment aangemaakt zonder jouw gateway-IP en CIDR.
-8. **Observability-stack** blijft de bestaande enkele Grafana/Loki/Prometheus-
+9. **Observability-stack** blijft de bestaande enkele Grafana/Loki/Prometheus-
    host (ADR-07); CS3 voegt CloudWatch-dashboard/alarmen toe. De Loki/Prometheus-
    koppeling voor EKS-pods komt met de EKS-stap.
 
@@ -258,7 +272,7 @@ EventBridge-bus cs3-lifecycle ──► Step Functions cs3-lifecycle
 |---|---|---|
 | Lokale AWS-credentials werkten niet (`InvalidClientTokenId`) | Verlopen/oude sleutels in `~/.aws/credentials` | Alle AWS-acties via de bestaande GitHub Actions-pipeline met OIDC-rol; lokaal alleen Terraform-validatie en unit-tests |
 | De CS2-stack was op 10-12-2026 gedestroyed, de CS3 identity-stack stond nog | Eerdere Destroy-run | Nieuwe push naar `main` herbouwt de stack; de identity-stack (Cognito/auditbucket) bleef in de aparte state staan en wordt via `terraform_remote_state` hergebruikt |
-| HR-database in de Workload-VPC, portaal in de Platform-VPC: RDS-endpointnaam werkte niet cross-VPC | RDS private hosted zone is standaard alleen aan de Workload-VPC gekoppeld | `aws_route53_zone_association` van de RDS-hosted zone met de Platform-VPC toegevoegd |
+| HR-database in de Workload-VPC, portaal in de Platform-VPC: RDS-endpointnaam werkte niet cross-VPC | RDS private hosted zone is standaard alleen aan de Workload-VPC gekoppeld; `AssociateVPCWithHostedZone` op de door RDS beheerde zone wordt geweigerd (`AccessDenied`, geen resource-based policy) | HR-cluster verplaatst naar de Platform-VPC naast het ECS-portaal (eigen subnetgroep/SG/database); als afwijking gedocumenteerd in §2.1, §5 en §6 |
 | Koude Aurora Serverless v2 (min. 0 ACU) gaf langzame eerste connectie | Auto-pause | Portaal wacht nu tot 90 seconden (30×3s) op het databaseschema en blijft herstarten tot het lukt |
 | Lambda-resultaat in Step Functions kwam eerst dubbel genest binnen (`Payload`) | `arn:aws:states:::lambda:invoke` met `ResultSelector`/`ResultPath` wrapt het resultaat | Overgestapt op directe Lambda-integratie (`Resource = lambda ARN`), zodat elke taak precies het Lambda-resultaat als state-output krijgt |
 | `employee_id` kwam via de EventBridge-input-transformer als string binnen | Input-transformer-quoting | De handler converteert `employee_id` expliciet naar `int`; het template houdt alle velden veilig gequote |
