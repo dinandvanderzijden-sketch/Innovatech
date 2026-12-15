@@ -1,6 +1,7 @@
 name: Deploy
 
-# Push naar main = uitrollen. De tests draaien eerst; alleen als die slagen
+# Push naar main = uitrollen (inclusief CS3 HR-database, workflow en werkplek).
+# De tests draaien eerst; alleen als die slagen
 # gaat Terraform naar AWS en wordt daarna de SOAR-image gebouwd en uitgerold.
 on:
   push:
