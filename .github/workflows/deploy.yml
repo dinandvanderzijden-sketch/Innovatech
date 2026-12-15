@@ -135,7 +135,24 @@ jobs:
         run: terraform plan -input=false -out=tfplan
 
       - name: Terraform apply
-        run: terraform apply -input=false -auto-approve tfplan
+        run: |
+          set -o pipefail
+          terraform apply -input=false -auto-approve tfplan 2>&1 | tee /tmp/terraform-apply.log
+
+      - name: Terraform-fout vastleggen
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from urllib.parse import quote
+          log = Path('/tmp/terraform-apply.log')
+          if log.exists():
+              regels = log.read_text(errors='replace').splitlines()
+              tekst = '\n'.join(regels[-160:])
+              print('::error title=Terraform apply mislukt::' + quote(tekst, safe=''))
+          else:
+              print('::error title=Terraform apply mislukt::geen apply-log gevonden')
+          PY
 
       - name: Portaal-deployment afronden
         timeout-minutes: 20
@@ -168,6 +185,22 @@ jobs:
       - name: SOAR-image bouwen en uitrollen
         working-directory: .
         run: ./scripts/build_codebuild.sh
+
+      - name: CS3 end-to-end smoke (T-01/T-02)
+        continue-on-error: true
+        timeout-minutes: 15
+        working-directory: .
+        run: |
+          python3 -m venv /tmp/smoke-venv
+          /tmp/smoke-venv/bin/pip install --quiet boto3
+          export AWS_REGION="$AWS_REGION"
+          export HR_CLUSTER_ARN="$(terraform -chdir=infra output -raw hr_db_arn)"
+          export HR_SECRET_ARN="$(terraform -chdir=infra output -raw hr_db_secret_arn)"
+          export STATE_MACHINE_ARN="$(terraform -chdir=infra output -raw cs3_lifecycle_state_machine_arn)"
+          export EVENT_BUS_NAME="$(terraform -chdir=infra output -raw cs3_lifecycle_event_bus)"
+          export ARTIFACTS_BUCKET="$(terraform -chdir=infra output -raw artifacts_bucket)"
+          export COGNITO_POOL_ID="$(terraform -chdir=infra output -raw cognito_user_pool_id)"
+          /tmp/smoke-venv/bin/python scripts/cs3_smoke.py
 
       - name: Samenvatting
         working-directory: .

@@ -314,6 +314,11 @@ resource "aws_ecs_service" "portal" {
   tags = { Name = "${local.name}-portal" }
 }
 
+output "cognito_user_pool_id" {
+  description = "Cognito user pool van de CS3 identity-stack (voor de smoke test)."
+  value       = local.cognito_pool_id
+}
+
 output "portal_url" {
   description = "Interne URL van het portaal (ALB-listener 8081)."
   value       = "http://${aws_lb.soar.dns_name}:8081"
