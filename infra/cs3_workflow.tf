@@ -17,7 +17,7 @@ resource "aws_cloudwatch_log_group" "cs3_lifecycle" {
 
 resource "aws_security_group" "cs3_lifecycle" {
   name        = "${local.name}-cs3-lifecycle"
-  description = "CS3 lifecycle-Lambda's: HTTPS naar AWS-API's via NAT en PostgreSQL naar de HR-database"
+  description = "CS3 lifecycle Lambdas: HTTPS naar AWS APIs via NAT en PostgreSQL naar de HR-database"
   vpc_id      = aws_vpc.platform.id
 
   egress {
