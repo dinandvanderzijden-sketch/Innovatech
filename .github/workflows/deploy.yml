@@ -199,11 +199,12 @@ jobs:
       - name: CS3 end-to-end smoke (T-01/T-02)
         id: cs3_smoke
         continue-on-error: true
-        timeout-minutes: 16
+        timeout-minutes: 18
         working-directory: .
         run: |
           FN="$(terraform -chdir=infra output -raw cs3_smoke_lambda_name)"
           aws lambda invoke --function-name "$FN" \
+            --cli-read-timeout 950 --cli-connect-timeout 60 \
             --cli-binary-format raw-in-base64-out \
             --payload '{}' /tmp/smoke-result.json >/tmp/smoke-invoke.txt 2>&1 || true
           cat /tmp/smoke-invoke.txt

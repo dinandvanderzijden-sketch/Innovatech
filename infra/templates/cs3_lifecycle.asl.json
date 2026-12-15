@@ -4,7 +4,7 @@
   "States": {
     "Valideren": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -45,7 +45,8 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "IsOvergeslagen"
+      "Next": "IsOvergeslagen",
+      "OutputPath": "$.Payload"
     },
     "IsOvergeslagen": {
       "Type": "Choice",
@@ -74,7 +75,7 @@
     },
     "Account": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -115,11 +116,12 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "Werkplek"
+      "Next": "Werkplek",
+      "OutputPath": "$.Payload"
     },
     "Werkplek": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -160,11 +162,12 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "Configureren"
+      "Next": "Configureren",
+      "OutputPath": "$.Payload"
     },
     "Configureren": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -205,11 +208,12 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "Toegang"
+      "Next": "Toegang",
+      "OutputPath": "$.Payload"
     },
     "Toegang": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -250,11 +254,12 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "Afronden"
+      "Next": "Afronden",
+      "OutputPath": "$.Payload"
     },
     "ToegangIntrekken": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -295,11 +300,12 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "WerkplekStoppen"
+      "Next": "WerkplekStoppen",
+      "OutputPath": "$.Payload"
     },
     "WerkplekStoppen": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -340,11 +346,12 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "Afronden"
+      "Next": "Afronden",
+      "OutputPath": "$.Payload"
     },
     "Afronden": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {
@@ -377,14 +384,15 @@
           "Next": "MarkFailed"
         }
       ],
-      "Next": "Succes"
+      "Next": "Succes",
+      "OutputPath": "$.Payload"
     },
     "Succes": {
       "Type": "Succeed"
     },
     "MarkFailed": {
       "Type": "Task",
-      "Resource": "${lambda_arn}",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${lambda_arn}",
         "Payload": {

@@ -158,12 +158,14 @@ def maak_job(medewerker_id: int, kind: str) -> tuple[str, str]:
            VALUES (%s::uuid, %s, %s, 'QUEUED', 0, %s, false, now())""",
         (job_id, medewerker_id, kind, correlatie),
     )
-    events.put_events(Entries=[{
+    antwoord = events.put_events(Entries=[{
         "Source": "cs3.portal", "DetailType": "LifecycleRequested",
         "EventBusName": EVENT_BUS_NAME,
         "Detail": json.dumps({"employee_id": medewerker_id, "job_id": job_id,
                               "correlation_id": correlatie, "kind": kind}),
     }])
+    if int(antwoord.get("FailedEntryCount", 0)) == 0:
+        sql("UPDATE provisioning_jobs SET event_sent = true WHERE id = %s::uuid", (job_id,))
     return job_id, correlatie
 
 
@@ -270,6 +272,15 @@ def schrijf_evidence(evidence: dict[str, Any]) -> None:
         log(f"Bewijs naar S3 mislukt: {exc}")
 
 
+def ruim_oude_smoke_op() -> None:
+    try:
+        sql("""DELETE FROM provisioning_jobs WHERE employee_id IN
+               (SELECT id FROM employees WHERE email LIKE 'smoke.%@innovatech.example')""")
+        sql("DELETE FROM employees WHERE email LIKE 'smoke.%@innovatech.example'")
+    except Exception as exc:  # noqa: BLE001
+        log(f"Oude smoke-testdata opruimen overgeslagen: {exc}")
+
+
 def handler(event: dict[str, Any] | None = None, context: Any = None) -> dict[str, Any]:
     evidence: dict[str, Any] = {
         "test": "T-01/T-02", "gestart": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -281,6 +292,7 @@ def handler(event: dict[str, Any] | None = None, context: Any = None) -> dict[st
     try:
         log("Wachten tot het portaal de HR-tabellen heeft aangemaakt...")
         wacht_op_schema()
+        ruim_oude_smoke_op()
         medewerker_id = maak_medewerker("developer", email)
         evidence["employee_id"] = medewerker_id
         log(f"Testmedewerker {medewerker_id} aangemaakt; onboarding starten")
