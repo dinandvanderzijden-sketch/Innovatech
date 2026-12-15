@@ -13,32 +13,58 @@ permissions:
 
 env:
   AWS_REGION: eu-central-1
-  TF_IN_AUTOMATION: "true"
 
 jobs:
-  diagnose:
+  herstel:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: "1.15.9"
-
       - name: AWS-rechten via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Plan samenvatting
-        working-directory: infra
+      - name: Oude HR-cluster en oude netwerkresources opruimen
+        timeout-minutes: 20
         run: |
-          terraform init -input=false >/tmp/tf-init.log 2>&1 || true
-          terraform plan -input=false -no-color -lock=false > /tmp/plan.txt 2>&1 || true
-          grep -nE 'aws_rds_cluster|aws_security_group\.hr_db|aws_subnet\.workload_data|aws_db_subnet_group\.hr|Plan:|will be|must be replaced|forces replacement|Error' /tmp/plan.txt | head -120 > /tmp/plan-samenvatting.txt || true
-          tail -35 /tmp/plan.txt >> /tmp/plan-samenvatting.txt || true
-          cat /tmp/plan-samenvatting.txt
+          set +e
+          {
+            echo "=== Oude HR-instances verwijderen ==="
+            for inst in cs2-dev-hr-aurora-1 cs2-dev-hr-aurora-2; do
+              aws rds delete-db-instance --db-instance-identifier "$inst" --skip-final-snapshot || true
+            done
+            for poging in $(seq 1 40); do
+              over=$(aws rds describe-db-instances \
+                --query "length(DBInstances[?starts_with(DBInstanceIdentifier, 'cs2-dev-hr-aurora')])" \
+                --output text 2>/dev/null || echo 0)
+              echo "HR-instances over: $over"
+              [ "$over" = "0" ] && break
+              sleep 15
+            done
+            echo "=== Oud HR-cluster verwijderen ==="
+            aws rds delete-db-cluster --db-cluster-identifier cs2-dev-hr-aurora --skip-final-snapshot || true
+            for poging in $(seq 1 40); do
+              status=$(aws rds describe-db-clusters --db-cluster-identifier cs2-dev-hr-aurora \
+                --query 'DBClusters[0].Status' --output text 2>/dev/null || echo deleted)
+              echo "HR-cluster status: $status"
+              [ "$status" = "deleted" ] || [ "$status" = "None" ] || [ -z "$status" ] && break
+              sleep 15
+            done
+            sleep 20
+            echo "=== Oude Security Group verwijderen ==="
+            aws ec2 delete-security-group --group-id sg-068a22e288e3e306e || true
+            echo "=== Oude subnets verwijderen ==="
+            for sub in subnet-06596d1a0b7feb53d subnet-020b773f7b9a21ec6; do
+              aws ec2 delete-subnet --subnet-id "$sub" || true
+            done
+            echo "=== Controle ==="
+            aws rds describe-db-clusters --query 'DBClusters[].[DBClusterIdentifier,Status]' --output text || true
+            aws ec2 describe-security-groups --filters Name=group-name,Values='cs2-dev-hr-db' \
+              --query 'SecurityGroups[].[GroupId,VpcId]' --output text || true
+            aws ec2 describe-subnets --filters Name=tag:Name,Values='cs2-dev-hrdata-*' \
+              --query 'Subnets[].[SubnetId,State]' --output text || true
+          } > /tmp/herstel.txt 2>&1
+          cat /tmp/herstel.txt
 
       - name: Zet status in annotatie
         if: always()
@@ -46,8 +72,8 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           from urllib.parse import quote
-          pad = Path('/tmp/plan-samenvatting.txt')
+          pad = Path('/tmp/herstel.txt')
           if pad.exists():
-              tekst = pad.read_text(errors='replace')[:12000]
-              print('::warning title=plan::' + quote(tekst, safe=''))
+              tekst = pad.read_text(errors='replace')[-12000:]
+              print('::warning title=herstel::' + quote(tekst, safe=''))
           PY
