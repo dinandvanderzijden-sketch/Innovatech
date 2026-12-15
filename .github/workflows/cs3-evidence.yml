@@ -28,41 +28,29 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
           aws-region: ${{ env.AWS_REGION }}
-      - name: Smoke handmatig aanroepen
+      - name: Bewijs ophalen
+        working-directory: infra
         run: |
-          set +e
-          aws lambda invoke --function-name cs2-dev-cs3-smoke \
-            --cli-binary-format raw-in-base64-out --payload '{}' /tmp/out.json > /tmp/inv.txt 2>&1
-          echo "invoke exit $?" > /tmp/rapport.txt
-          cat /tmp/inv.txt >> /tmp/rapport.txt
-          python3 - <<'PY' >> /tmp/rapport.txt 2>&1
-          import json
-          from pathlib import Path
-          p=Path('/tmp/out.json')
-          if p.exists():
-              data=json.loads(p.read_text())
-              print('keys:', list(data.keys()))
-              print('statusCode:', data.get('statusCode'))
-              print('resultaat:', data.get('resultaat'))
-              print('fout:', data.get('fout'))
-              print('employee_id:', data.get('employee_id'))
-              print('bewijs_sleutel:', data.get('bewijs_sleutel'))
-              print('bewijs:', json.dumps(data.get('bewijs'), ensure_ascii=False)[:6000])
-          else:
-              print('geen out.json')
-          PY
-          echo "=== logs ===" >> /tmp/rapport.txt
-          sleep 5
-          aws logs describe-log-streams --log-group-name /aws/lambda/cs2-dev-cs3-smoke \
-            --order-by LastEventTime --descending --max-items 1 \
-            --query 'logStreams[0].logStreamName' --output text > /tmp/stream.txt 2>&1
-          STREAM=$(cat /tmp/stream.txt)
-          echo "stream=$STREAM" >> /tmp/rapport.txt
-          if [ -n "$STREAM" ] && [ "$STREAM" != "None" ]; then
-            aws logs get-log-events --log-group-name /aws/lambda/cs2-dev-cs3-smoke \
-              --log-stream-name "$STREAM" --start-from-head \
-              --query 'events[].message' --output text >> /tmp/rapport.txt 2>&1
-          fi
+          {
+            echo "=== lijst ==="
+            terraform init -input=false >/dev/null 2>&1
+            BUCKET=$(terraform output -raw artifacts_bucket)
+            aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" || true
+            KEY=$(aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" | sort -k1,2 | tail -1 | awk '{print $4}')
+            if [ -n "$KEY" ]; then
+              echo "=== nieuwste: $KEY ==="
+              aws s3 cp "s3://$BUCKET/reports/cs3-smoke/$KEY" - || true
+            fi
+            echo "=== step functions ==="
+            aws stepfunctions list-executions --state-machine-arn "$(terraform output -raw cs3_lifecycle_state_machine_arn)" \
+              --max-results 3 --query 'executions[].[name,status,startDate,stopDate]' --output text || true
+            echo "=== portal service ==="
+            aws ecs describe-services --cluster cs2-dev-soar --services cs2-dev-portal \
+              --query 'services[0].[desiredCount,runningCount,status,taskDefinition]' --output text || true
+            echo "=== instances ==="
+            aws ec2 describe-instances --filters Name=tag:CS3Workspace,Values=true \
+              --query 'Reservations[].Instances[].[InstanceId,State.Name,InstanceType,Tags[?Key==`Name`]|[0].Value]' --output text || true
+          } > /tmp/rapport.txt 2>&1
           tail -c 12000 /tmp/rapport.txt
       - name: Annotatie
         if: always()
