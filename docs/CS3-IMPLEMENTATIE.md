@@ -61,12 +61,16 @@ AWS-rol `cs2-dev-github`); zie §7 voor de run-ID's en het resultaat.
 - Nieuw cluster `${local.name}-hr-aurora` (Aurora PostgreSQL, Serverless v2,
   `min_capacity = 0`, `max_capacity = 2`) met **twee instanties in twee AZ's**
   (Multi-AZ), encryptie at rest, 7 dagen back-up/PITR.
-- **RDS Data API** staat aan (`enable_http_endpoint = true`), zodat de
-  workflow-Lambda's zonder database-driver en zonder VPC-koppeling dezelfde
-  database kunnen bijwerken.
 - De database draait in de Platform-VPC, zodat het ECS-portaal de private
   RDS-endpointnaam direct via de VPC-resolver kan resolven en via de lokale
   Security-Group-regel kan verbinden.
+- Het cluster heeft `enable_http_endpoint = true`, maar de **RDS Data API
+  blijkt in dit account door een SCP geblokkeerd** (`rds-data:ExecuteStatement`
+  wordt expliciet geweigerd). Daarom draaien de lifecycle- en smoke-Lambda in de
+  VPC (Platform-VPC data-subnetten) en verbinden ze rechtstreeks met TLS naar de
+  HR-database via de pure-Python driver `pg8000`; de referenties komen uit
+  Secrets Manager. De Lambda-Security-Group staat alleen HTTPS (443, via NAT)
+  en PostgreSQL (5432) naar de HR-database toe.
 
 ### 2.3 Portaal en datamodel
 - Het Flask-portaal gebruikt nu de HR-database in plaats van de web-database.
@@ -94,7 +98,11 @@ AWS-rol `cs2-dev-github`); zie §7 voor de run-ID's en het resultaat.
   Standard State Machine `${local.name}-cs3-lifecycle`; een input-transformer
   geeft `employee_id`, `job_id`, `correlation_id` en `kind` door.
 - De State Machine roept één Lambda (`${local.name}-cs3-lifecycle`) per stap
-  aan. De stappen en hun gedrag:
+  aan via de geoptimaliseerde Lambda-integratie (`arn:aws:states:::lambda:invoke`
+  met `OutputPath: $.Payload`, zodat elke taak direct het Lambda-resultaat als
+  state-output krijgt). De Lambda draait in de VPC en verbindt via `pg8000`
+  (TLS) met de Aurora HR-database; `pg8000` wordt in de Deploy-workflow in
+  `cs3-workflow/lambda/vendor/` gebundeld en meegezipt. De stappen en hun gedrag:
 
 | Stap (onboarding) | Actie in de Lambda | Resultaat |
 |---|---|---|
@@ -155,10 +163,11 @@ AWS-rol `cs2-dev-github`); zie §7 voor de run-ID's en het resultaat.
   HR-database-CPU > 80% en lifecycle-Lambda-fouten.
 - Bestaand maandbudget heeft nu notificaties op 80% én 100%.
 - GitHub Actions `Deploy` draait nu ook de workflow-unit-tests en (na de
-  deploy) een end-to-end smoke-test voor T-01/T-02. De smoke-test is bewust
-  `continue-on-error` zodat een trage SSM-start de infra-deploy niet rood maakt;
-  het resultaat staat in de step summary en het bewijs-JSON in de
-  artifacts-bucket onder `reports/cs3-smoke/`.
+  deploy) een end-to-end smoke-test voor T-01/T-02 via de VPC-Lambda
+  `${local.name}-cs3-smoke` (met `pg8000`, Cognito/EC2/Step Functions/S3-rechten).
+  De smoke-test is `continue-on-error` zodat een trage SSM-start de infra-deploy
+  niet rood maakt; het resultaat staat in de step summary en het bewijs-JSON in
+  de artifacts-bucket onder `reports/cs3-smoke/`.
 
 ## 3. Hoe het end-to-end werkt
 
@@ -202,10 +211,12 @@ EventBridge-bus cs3-lifecycle ──► Step Functions cs3-lifecycle
 | `infra/templates/cs3_lifecycle.asl.json` | Step Functions-definitie met retries, catches en foutpad |
 | `infra/cs3_monitoring.tf` | CloudWatch-dashboard en aanvullende alarmen |
 | `infra/portal.tf`, `infra/iam.tf`, `infra/variables.tf`, `infra/observability.tf` | Portaal naar HR-database, taskrol, EventBridge/S3-rechten, importtoken-secret, on-prem-CIDR-variabele, 100%-budgetmelding |
-| `cs3-workflow/lambda/handler.py`, `rollen.json` | Workflowimplementatie (Lambda, RDS Data API, Cognito/EC2/SSM/S3/SNS/SQS/EventBridge) |
-| `cs3-workflow/tests/test_handler.py` | 7 unit-tests voor onboarding, offboarding, foutpad, outbox, PII en SSM-wachten |
+| `cs3-workflow/lambda/handler.py`, `rollen.json` | Workflowimplementatie (Lambda in VPC, pg8000 naar Aurora, Cognito/EC2/SSM/S3/SNS/SQS/EventBridge) |
+| `cs3-workflow/lambda/smoke.py` | End-to-end smoke-handler T-01/T-02 (draait als VPC-Lambda na de deploy) |
+| `cs3-workflow/requirements.txt` | Lambda-dependency `pg8000`; wordt in de Deploy-workflow in `lambda/vendor/` geïnstalleerd en meegezipt |
+| `cs3-workflow/tests/test_handler.py` | 8 unit-tests voor onboarding, offboarding, foutpad, outbox, PII, SSM-wachten en retry na validatie |
 | `webapp_portal/app.py`, templates, tests | Datamodel, HR-database, outbox/jobs, import-API, audit-spiegel; 14 tests |
-| `scripts/cs3_smoke.py` | End-to-end smoke T-01/T-02 in AWS met bewijs naar S3 |
+| `infra/cs3_smoke.tf` | Smoke-Lambda, IAM-rol en loggroep voor de end-to-end test T-01/T-02 |
 | `docs/ONPREM-IMPORT.md`, `scripts/onprem_import_example.py` | On-prem contract, netwerkstappen, voorbeeldclient |
 | `helm/cs3-portal/` | Helm-chart voor het portaal op EKS (klaar voor de volgende stap) |
 | `.github/workflows/deploy.yml`, `ci.yml` | Workflow-tests, smoke-stap, CI-controle |
@@ -278,25 +289,52 @@ EventBridge-bus cs3-lifecycle ──► Step Functions cs3-lifecycle
 | `employee_id` kwam via de EventBridge-input-transformer als string binnen | Input-transformer-quoting | De handler converteert `employee_id` expliciet naar `int`; het template houdt alle velden veilig gequote |
 | SSM-agent op een nieuwe AL2023-instantie is niet altijd direct online | Boot-tijd | User-data start/interinstalleert `amazon-ssm-agent`; de Configureren-stap heeft 15 retries van 20 seconden en de workspace-SG heeft DNS-egress naar de VPC-resolver |
 | EKS kon niet in dezelfde push mee | Prive-endpoint niet bereikbaar vanaf GitHub-hosted runner + kosten | Eerst de werkende keten (Aurora, Step Functions, werkplek, import) uitgerold; Helm-chart en vervolgpaden gedocumenteerd (§5.1) |
-
-_Aanvullingen na de daadwerkelijke deploy-run staan in §7._
+| `route53:AssociateVPCWithHostedZone` op de door RDS beheerde hosted zone gaf `AccessDenied` (geen resource-based policy) | RDS-hosted zone laat zich niet met een tweede VPC associëren | HR-cluster verplaatst naar de Platform-VPC naast het ECS-portaal; nieuwe DB-subnetgroepnaam omdat een subnetgroep niet van VPC kan wisselen |
+| Oude HR-cluster/SG/subnetten wilden niet verdwijnen tijdens de Terraform-vervanging | RDS-ENI's op de oude Security Group en subnetten; Terraform probeerde de oude SG/subnetten parallel aan de clusterwijziging te vernietigen | Oude HR-instances/cluster, SG en subnetten eenmalig via AWS CLI opgeruimd; daarna schone `terraform apply` |
+| `rds-data:ExecuteStatement` werd geweigerd door een SCP | Het account blokkeert de RDS Data API expliciet | Lambda's verplaatst naar de VPC en directe TLS-verbinding via `pg8000` + Secrets Manager; `pg8000` in de Lambda-zip gebundeld |
+| Step Functions-Lambda kreeg `action = None` binnen (`Onbekende actie: None`) | Directe Lambda-ARN-integratie negeerde het `Parameters`-payload; alleen de state-input kwam binnen | Overgestapt op `arn:aws:states:::lambda:invoke` met `Payload` en `OutputPath: $.Payload`; state machine opnieuw uitgerold |
+| `null value in column "occurred_at" of relation "audit_events"` | `audit_events.occurred_at` heeft in de SQLAlchemy-DDL alleen een Python-default, geen database-default | `now()` expliciet in de Lambda-insert opgenomen; validatiestap markeert de job daarna als `gevalideerd` en een retry na gedeeltelijke validatie gaat veilig door |
+| `aws lambda invoke` in de workflow stopte met een read-timeout en de smoke-Lambda bleef zonder bewijs achter | Standaard CLI-read-timeout is korter dan de doorlooptijd van de smoke-test | `--cli-read-timeout 950` en `--cli-connect-timeout 60`; smoke-test verplaatst naar een VPC-Lambda die rechtstreeks bij de database kan |
+| Smoke-test gebruikte eerst de RDS Data API vanaf de GitHub-runner | Zelfde SCP-blokkade en geen netwerktoegang tot de private Aurora vanaf de hosted runner | Smoke-Lambda in de VPC met `pg8000`; bewijs-JSON naar de artifacts-bucket; oude mislukte bewijsbestanden opgeruimd |
 
 ## 7. Uitrol, testbewijs en verificatie
 
-### 7.1 Lokale controles vóór de push
+### 7.1 Lokale controles
 - `terraform fmt -recursive` en `terraform validate` in `infra/`: **geldig**.
 - Portaal-tests: **14 tests, OK** (`python3 -m unittest discover -s webapp_portal/tests -v`).
-- Workflow-tests: **7 tests, OK** (`python3 -m unittest discover -s cs3-workflow/tests -v`).
+- Workflow-tests: **8 tests, OK** (`python3 -m unittest discover -s cs3-workflow/tests -v`).
 - Identity-lifecycle-tests (bestaand): **18 tests, OK**.
-- GitHub Actions `Deploy`-run: zie §7.2.
+- Lambda-syntax (`py_compile` voor `handler.py` en `smoke.py`): **OK**.
 
-### 7.2 GitHub Actions
-- **Deploy-run (code + infra):**
-  https://github.com/dinandvanderzijden-sketch/Innovatech/actions/runs/49631070236
-  - Tests en validatie: **[resultaat volgt]**
-  - Terraform apply + portaal-deploy: **[resultaat volgt]**
-- **Smoke-run T-01/T-02:** **[resultaat volgt]** (bewijs in artifacts-bucket
-  onder `reports/cs3-smoke/`).
+### 7.2 GitHub Actions — eindresultaat
+- **Definitieve Deploy-run:** https://github.com/dinandvanderzijden-sketch/Innovatech/actions/runs/49666977407
+  — **geslaagd** (head `1f95212`).
+  - Tests en validatie: geslaagd (portal 14 tests, workflow 8 tests, Terraform fmt/validate).
+  - Terraform apply: geslaagd (head `1f95212`, incl. HR-database, Lambda's, Step Functions, EventBridge, DLQ, alarmen, dashboard en smoke-Lambda).
+  - Portaal-deployment (ECS/ALB) en SOAR-image: geslaagd.
+  - CS3 end-to-end smoke (T-01/T-02): **geslaagd**.
+- **Smoke-bewijs (T-01/T-02):**
+  `s3://cs2-dev-artifacts-d4214953/reports/cs3-smoke/smoke-20261215T230349Z.json`.
+  Inhoud (samengevat):
+  - testmedewerker `employee_id=41`, onboarding-job `a1f0ebf6-...` → status `ACTIVE`,
+    job `SUCCEEDED`, stap `afgerond`;
+  - werkplek `i-0dfc2b7dd2d1c4747` aangemaakt (`running`), SSM-baseline/rolapps
+    geconfigureerd, Cognito-account en groepen aangemaakt;
+  - audit onboarding: `workflow_gestart`, 3× `groep_toegevoegd`,
+    `account_aangemaakt`, `werkplek_aangemaakt`, `werkplek_geconfigureerd`,
+    `toegang_gecontroleerd`, `join_klaar`;
+  - offboarding-job → status `OFFBOARDED`, job `SUCCEEDED`;
+    `cognito_uitgeschakeld=true`, Cognito-sessies ingetrokken, groepen verwijderd,
+    handmatige console-stap geaudit, werkplek `stopped` (daarna door de test
+    opgeruimd/terminated);
+  - audit offboarding: `workflow_gestart`, 3× `cognito_groep_verwijderd`,
+    `cognito_sessies_ingetrokken`, `cognito_uitgeschakeld`, `handmatige_consolestap`,
+    `werkplek_gestopt`, `leave_klaar` (18 auditregels totaal, geen PII erin);
+  - Step Functions-uitvoeringen van beide runs: **SUCCEEDED**.
+- **Eindstatus na de deploy:** portaal-ECS-service `desired=1, running=1`,
+  taakdefinitie `cs2-dev-portal:4`; testwerkplek `terminated` (opgeruimd);
+  portal-URL `http://internal-cs2-dev-soar-238041300.eu-central-1.elb.amazonaws.com:8081`;
+  HR-endpoint `cs2-dev-hr-aurora.cluster-cf26e042w856.eu-central-1.rds.amazonaws.com`.
 - **CS3 identity-stack (bestaand, niet gewijzigd):**
   https://github.com/dinandvanderzijden-sketch/Innovatech/actions/runs/48325400016
 
@@ -305,7 +343,8 @@ _Aanvullingen na de daadwerkelijke deploy-run staan in §7._
 ```bash
 cd cs2-platform
 terraform -chdir=infra output            # o.a. portal_url, hr_db_endpoint,
-                                        # cs3_lifecycle_state_machine_arn, cs3_dashboard_name
+                                        # cs3_lifecycle_state_machine_arn, cs3_dashboard_name,
+                                        # cs3_smoke_lambda_name
 ```
 
 Portal openen via SSM-port-forward: zie `webapp_portal/README.md`.
@@ -318,7 +357,17 @@ aws stepfunctions list-executions \
   --max-results 10 --region eu-central-1
 ```
 
-Audit in Aurora opvragen (via RDS Data API of psql vanaf de runner):
+Smoke-test (T-01/T-02) opnieuw draaien:
+
+```bash
+aws lambda invoke \
+  --function-name "$(terraform -chdir=infra output -raw cs3_smoke_lambda_name)" \
+  --cli-read-timeout 950 --cli-binary-format raw-in-base64-out \
+  --payload '{}' /tmp/smoke.json
+cat /tmp/smoke.json
+```
+
+Audit in Aurora opvragen (via de runner met psql, of via het portaal):
 
 ```sql
 SELECT occurred_at, actor, action, result, correlation_id, after
@@ -335,7 +384,7 @@ aws secretsmanager get-secret-value --region eu-central-1 \
 ### 7.4 Openstaande werkzaamheden / vervolg
 1. **EKS-cluster + Helm-deploy** vanaf de self-hosted runner of CodeBuild in de
    VPC (privé-endpoint); daarna het portaal van ECS naar EKS verhuizen en de
-   in-tree ALB-integratie/NetworkPolicies valideren (T-03, T-07, T-08).
+   ALB-integratie/NetworkPolicies valideren (T-03, T-07, T-08).
 2. **Identity Center** aanzetten en de SAML-federatie + permission sets
    inrichten; de Cognito-only fallback blijft dan als terugvaloptie.
 3. **On-prem HR-bron** bouwen volgens `docs/ONPREM-IMPORT.md` en de VPN/TGW-
