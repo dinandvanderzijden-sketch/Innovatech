@@ -28,27 +28,31 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
           aws-region: ${{ env.AWS_REGION }}
-      - name: Bewijs ophalen
+      - name: Status en logs
         working-directory: infra
         run: |
-          terraform init -input=false >/dev/null 2>&1
-          BUCKET=$(terraform output -raw artifacts_bucket)
-          aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" > /tmp/lijst.txt 2>&1 || true
-          KEY=$(tail -1 /tmp/lijst.txt | awk '{print $4}')
-          if [ -n "$KEY" ]; then
-            aws s3 cp "s3://$BUCKET/reports/cs3-smoke/$KEY" /tmp/evidence.json
-          else
-            echo "geen bewijsbestand" > /tmp/evidence.json
-          fi
           {
-            echo "=== lijst ==="
-            cat /tmp/lijst.txt
-            echo "=== evidence ==="
-            cat /tmp/evidence.json
-            echo "=== lambda logs (laatste) ==="
+            echo "=== outputs ==="
+            terraform init -input=false >/dev/null 2>&1
+            terraform output -raw cs3_smoke_lambda_name || true
+            echo ""
+            echo "=== lambda config ==="
+            aws lambda get-function --function-name cs2-dev-cs3-smoke \
+              --query 'Configuration.[State,LastUpdateStatus,LastUpdateStatusReason,Timeout,VpcConfig]' --output json || true
+            echo "=== log streams ==="
+            aws logs describe-log-streams --log-group-name /aws/lambda/cs2-dev-cs3-smoke \
+              --order-by LastEventTime --descending --max-items 5 --output json || true
+            echo "=== log events ==="
             aws logs filter-log-events --log-group-name /aws/lambda/cs2-dev-cs3-smoke \
-              --limit 30 --query 'events[].message' --output text 2>&1 | tail -30 || true
+              --limit 50 --query 'events[].message' --output text || true
+            echo "=== lifecycle lambda logs ==="
+            aws logs filter-log-events --log-group-name /aws/lambda/cs2-dev-cs3-lifecycle \
+              --limit 50 --query 'events[].message' --output text 2>&1 | tail -40 || true
+            echo "=== step functions executies ==="
+            aws stepfunctions list-executions --state-machine-arn "$(terraform output -raw cs3_lifecycle_state_machine_arn)" \
+              --max-results 5 --output json || true
           } > /tmp/rapport.txt 2>&1
+          cat /tmp/rapport.txt
       - name: Annotatie
         if: always()
         run: |
@@ -56,5 +60,5 @@ jobs:
           from pathlib import Path
           from urllib.parse import quote
           tekst = Path('/tmp/rapport.txt').read_text(errors='replace')[-14000:] if Path('/tmp/rapport.txt').exists() else 'geen rapport'
-          print('::warning title=smoke-bewijs::' + quote(tekst, safe=''))
+          print('::warning title=diagnose::' + quote(tekst, safe=''))
           PY
