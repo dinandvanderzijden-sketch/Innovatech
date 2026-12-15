@@ -243,6 +243,18 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(self.aws.audit_objects)
         self.assertEqual(len(self.aws.sns), 1)
 
+    def test_retry_na_geclaimde_validatie_gaat_door(self):
+        self.db.jobs["job-1"]["status"] = "RUNNING"
+        self.db.jobs["job-1"]["current_step"] = "valideren"
+        self.db.employees[1004]["status"] = "PROVISIONING"
+        uitkomst = self.workflow.handle({
+            "action": "validate", "employee_id": 1004, "job_id": "job-1",
+            "correlation_id": "corr-1", "kind": "ONBOARD",
+        })
+        self.assertFalse(uitkomst["skip"])
+        self.assertEqual(self.db.employees[1004]["status"], "PROVISIONING")
+        self.assertIn("workflow_gestart", [a["actie"] for a in self.db.audit])
+
     def test_dubbele_aflevering_doet_niets(self):
         ctx = {"employee_id": 1004, "job_id": "job-1", "correlation_id": "corr-1",
                "kind": "ONBOARD", "action": "validate"}

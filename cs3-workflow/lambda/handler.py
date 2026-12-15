@@ -307,8 +307,8 @@ class PgDb:
                      detail: dict[str, Any] | None = None) -> None:
         self._query(
             """INSERT INTO audit_events
-                   (actor, action, entity, entity_id, after, correlation_id, result)
-               VALUES (%s, %s, 'employee', %s, %s::jsonb, %s, %s)""",
+                   (occurred_at, actor, action, entity, entity_id, after, correlation_id, result)
+               VALUES (now(), %s, %s, 'employee', %s, %s::jsonb, %s, %s)""",
             (
                 actor, actie,
                 str(medewerker_id) if medewerker_id is not None else None,
@@ -651,8 +651,11 @@ class Workflow:
         if not job or int(job["employee_id"]) != ctx["employee_id"]:
             raise PermanentError("Provisioning-job niet gevonden of hoort bij andere medewerker")
         if job["status"] != "QUEUED":
-            # Dubbele aflevering (bijv. portal + outbox-publisher): niets doen.
-            return {**ctx, "skip": True, "reden": f"job heeft al status {job['status']}"}
+            # Een retry van Step Functions na een gedeeltelijk mislukte
+            # validatiestap (job staat al op RUNNING/valideren) mag gewoon
+            # doorgaan; een echte dubbele aflevering wordt overgeslagen.
+            if not (job["status"] == "RUNNING" and job.get("current_step") == "valideren"):
+                return {**ctx, "skip": True, "reden": f"job heeft al status {job['status']}"}
         kind = str(job.get("kind") or ctx["kind"])
         if kind not in {"ONBOARD", "OFFBOARD"}:
             raise PermanentError(f"Onbekend jobtype {kind}")
@@ -660,7 +663,7 @@ class Workflow:
             raise PermanentError("Medewerker is al uit dienst; onboarding niet toegestaan")
         rol = medewerker.get("role") or ""
         self._rol_cfg(rol)
-        if not self.db.claim_job(ctx["job_id"], "valideren"):
+        if job["status"] == "QUEUED" and not self.db.claim_job(ctx["job_id"], "valideren"):
             return {**ctx, "skip": True, "reden": "job is al door een andere uitvoering opgepakt"}
         nieuwe_status = "OFFBOARDING" if kind == "OFFBOARD" else "PROVISIONING"
         self.db.update_employee(ctx["employee_id"], status=nieuwe_status,
