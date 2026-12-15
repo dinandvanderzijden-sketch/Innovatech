@@ -1,0 +1,60 @@
+name: CS3 bewijs ophalen
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/cs3-evidence.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-central-1
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  bewijs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+      - name: AWS-rechten via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Bewijs ophalen
+        working-directory: infra
+        run: |
+          terraform init -input=false >/dev/null 2>&1
+          BUCKET=$(terraform output -raw artifacts_bucket)
+          aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" > /tmp/lijst.txt 2>&1 || true
+          KEY=$(tail -1 /tmp/lijst.txt | awk '{print $4}')
+          if [ -n "$KEY" ]; then
+            aws s3 cp "s3://$BUCKET/reports/cs3-smoke/$KEY" /tmp/evidence.json
+          else
+            echo "geen bewijsbestand" > /tmp/evidence.json
+          fi
+          {
+            echo "=== lijst ==="
+            cat /tmp/lijst.txt
+            echo "=== evidence ==="
+            cat /tmp/evidence.json
+            echo "=== lambda logs (laatste) ==="
+            aws logs filter-log-events --log-group-name /aws/lambda/cs2-dev-cs3-smoke \
+              --limit 30 --query 'events[].message' --output text 2>&1 | tail -30 || true
+          } > /tmp/rapport.txt 2>&1
+      - name: Annotatie
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from urllib.parse import quote
+          tekst = Path('/tmp/rapport.txt').read_text(errors='replace')[-14000:] if Path('/tmp/rapport.txt').exists() else 'geen rapport'
+          print('::warning title=smoke-bewijs::' + quote(tekst, safe=''))
+          PY
