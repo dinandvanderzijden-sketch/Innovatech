@@ -28,27 +28,40 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
           aws-region: ${{ env.AWS_REGION }}
-      - name: Nieuwste bewijs
+      - name: Oud bewijs opruimen en eindstatus controleren
         working-directory: infra
         run: |
           {
             terraform init -input=false >/dev/null 2>&1
             BUCKET=$(terraform output -raw artifacts_bucket)
-            echo "=== lijst ==="
-            aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" | tail -8 || true
-            KEY=$(aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" | sort -k1,2 | tail -1 | awk '{print $4}')
-            echo "=== nieuwste: $KEY ==="
-            if [ -n "$KEY" ]; then
-              aws s3 cp "s3://$BUCKET/reports/cs3-smoke/$KEY" - || true
-            fi
-            echo "=== executies ==="
+            echo "artifacts_bucket=$BUCKET"
+            echo "=== voor opruimen ==="
+            aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" || true
+            KEEP=$(aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" | sort -k1,2 | tail -1 | awk '{print $4}')
+            echo "keep=$KEEP"
+            for key in $(aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" | awk '{print $4}'); do
+              if [ "$key" != "$KEEP" ]; then
+                aws s3 rm "s3://$BUCKET/reports/cs3-smoke/$key" || true
+              fi
+            done
+            echo "=== na opruimen ==="
+            aws s3 ls "s3://$BUCKET/reports/cs3-smoke/" || true
+            echo "=== portal ecs ==="
+            aws ecs describe-services --cluster cs2-dev-soar --services cs2-dev-portal \
+              --query 'services[0].[desiredCount,runningCount,status,taskDefinition]' --output text || true
+            echo "=== step functions laatste ==="
             aws stepfunctions list-executions --state-machine-arn "$(terraform output -raw cs3_lifecycle_state_machine_arn)" \
               --max-results 4 --query 'executions[].[name,status,startDate,stopDate]' --output text || true
-            echo "=== instances ==="
+            echo "=== werkplekken ==="
             aws ec2 describe-instances --filters Name=tag:CS3Workspace,Values=true \
               --query 'Reservations[].Instances[].[InstanceId,State.Name,InstanceType]' --output text || true
+            echo "=== outputs ==="
+            terraform output -raw portal_url || true
+            echo ""
+            terraform output -raw hr_db_endpoint || true
+            echo ""
           } > /tmp/rapport.txt 2>&1
-          tail -c 12000 /tmp/rapport.txt
+          cat /tmp/rapport.txt
       - name: Annotatie
         if: always()
         run: |
