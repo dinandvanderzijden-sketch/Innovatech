@@ -56,16 +56,11 @@ locals {
     workload-b = { cidr = "10.20.32.0/20", az = local.azs[1] }
   }
 
-  # CS3-adresruimte uit ontwerp 4.1: eigen subnetten voor werkplekken en de
-  # Aurora HR-database, gescheiden van de bestaande webservers.
+  # CS3-werkplekken uit ontwerp 4.1: eigen subnetten in de Workload-VPC,
+  # gescheiden van de bestaande webservers.
   workload_workspace_subnets = {
     workspace-a = { cidr = "10.20.80.0/20", az = local.azs[0] }
     workspace-b = { cidr = "10.20.96.0/20", az = local.azs[1] }
-  }
-
-  workload_data_subnets = {
-    hrdata-a = { cidr = "10.20.112.0/24", az = local.azs[0] }
-    hrdata-b = { cidr = "10.20.113.0/24", az = local.azs[1] }
   }
 
   workload_public_subnet = {

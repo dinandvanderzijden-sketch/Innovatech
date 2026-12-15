@@ -1,9 +1,14 @@
 # ---------------------------------------------------------------- CS3 HR-database
-# Eigen Aurora PostgreSQL Serverless v2-cluster voor de HR-data (ontwerp 4.7)
-# in de Workload-VPC. Het portaal en de workflow zijn de enige toegangen; de
-# werkplek-subnetten staan niet in de Security Group en kunnen er dus niet bij.
-# De RDS Data API staat aan zodat de Step Functions-Lambda's zonder
-# database-driver of VPC-koppeling bij dezelfde database kunnen.
+# Eigen Aurora PostgreSQL Serverless v2-cluster voor de HR-data (ontwerp 4.7).
+# Het cluster staat in de Platform-VPC, naast het ECS-portaal: de RDS private
+# hosted zone laat zich niet met een tweede VPC associëren (Route 53 weigert
+# AssociateVPCWithHostedZone op de door RDS beheerde zone), en het portaal
+# draait in de demo nog op ECS in de Platform-VPC in plaats van op EKS in de
+# Workload-VPC. Met een eigen subnetgroep, Security Group en database blijft de
+# HR-data gescheiden; de werkplek-subnetten in de Workload-VPC staan niet in de
+# Security Group en kunnen er dus niet bij. De RDS Data API staat aan zodat de
+# Step Functions-Lambda's zonder database-driver of VPC-koppeling bij dezelfde
+# database kunnen.
 
 resource "random_password" "hr_db" {
   length  = 32
@@ -25,7 +30,7 @@ resource "aws_secretsmanager_secret_version" "hr_db" {
 
 resource "aws_db_subnet_group" "hr" {
   name       = "${local.name}-hr"
-  subnet_ids = [for k, v in local.workload_data_subnets : aws_subnet.workload_data[k].id]
+  subnet_ids = [for k, v in local.platform_subnets : aws_subnet.platform[k].id if v.tier == "data"]
 
   tags = { Name = "${local.name}-hr" }
 }
@@ -33,10 +38,10 @@ resource "aws_db_subnet_group" "hr" {
 resource "aws_security_group" "hr_db" {
   name        = "${local.name}-hr-db"
   description = "Aurora PostgreSQL voor CS3 HR-data (alleen portaal en beheer)"
-  vpc_id      = aws_vpc.workload.id
+  vpc_id      = aws_vpc.platform.id
 
   ingress {
-    description = "Portaal-subnetten (Platform-VPC via TGW)"
+    description = "Portaal-subnetten in de Platform-VPC"
     from_port   = 5432
     to_port     = 5432
     protocol    = "tcp"
@@ -107,14 +112,6 @@ resource "aws_rds_cluster_instance" "hr" {
     Name      = "${local.name}-hr-aurora-${count.index + 1}"
     Component = "cs3-hr-database"
   }
-}
-
-# De RDS-endpointnaam staat in een private hosted zone van de Workload-VPC.
-# Associeer die zone ook met de Platform-VPC, zodat het portaal (via de TGW)
-# dezelfde private naam naar het private IP van de HR-database laat wijzen.
-resource "aws_route53_zone_association" "hr_db_platform" {
-  zone_id = aws_rds_cluster.hr.hosted_zone_id
-  vpc_id  = aws_vpc.platform.id
 }
 
 output "hr_db_endpoint" {
