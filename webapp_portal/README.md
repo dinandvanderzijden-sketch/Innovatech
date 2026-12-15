@@ -2,29 +2,44 @@
 
 Flask-portaal volgens ontwerp **4.5** (self-service portaal) en de endpoints uit
 **tabel 11**. Het draait als container op ECS Fargate achter de interne ALB;
-de app doet de OIDC-login via de Cognito-pool uit de CS3 identity-stack; de ALB routeert alleen.
+de app doet de OIDC-login via de Cognito-pool uit de CS3 identity-stack en
+schrijft aanvragen + outbox-jobs naar de Aurora **HR-database** (ontwerp 4.7).
 
-> **Let op:** het ontwerp noemt EKS als containerplatform. Deze eerste versie
+> **Let op:** het ontwerp noemt EKS als containerplatform. De werkende demo
 > draait op de bestaande ECS/ALB-stack van CS2, zodat het portaal snel en
-> betaalbaar werkt. De applicatie is container-native en kan later zonder
-> codewijziging naar EKS.
+> betaalbaar bereikbaar is. De applicatie is container-native en kan later
+> zonder codewijziging naar EKS.
 
 ## Wat het doet
 
-- **Dashboard** met statusaantallen en recente auditregels.
+- **Dashboard** met statusaantallen, recente wijzigingen, workflow-jobs en auditregels.
 - **Medewerkers** zoeken en filteren op status, rol en naam.
-- **Onboarding aanvragen** (HR): medewerker op `PENDING`, auditrecord.
-- **Offboarding aanvragen** (HR): status `OFFBOARDING`, auditrecord.
-- **Retry** (IT) voor een `FAILED`-aanvraag.
-- **Rollenmatrix** (HR/IT).
-- **API** onder `/api/v1/...` volgens de ontwerptabel.
+- **Onboarding aanvragen** (HR): medewerker op `PENDING`, outbox-job + EventBridge-event.
+- **Offboarding aanvragen** (HR): status `OFFBOARDING`, outbox-job + EventBridge-event.
+- **Retry** (IT) voor een `FAILED`-aanvraag: nieuwe job met hetzelfde soort werk.
+- **Rollenmatrix** (HR/IT) en de `roles`/`applications`/`role_applications`-tabellen.
+- **Provisioning-jobs**: de detailpagina toont status, huidige stap, pogingen en laatste fout.
+- **API** onder `/api/v1/...` volgens de ontwerptabel, plus de on-prem **import-API**
+  (`/api/v1/import/...`, zie `docs/ONPREM-IMPORT.md`).
+- **Workflow-koppeling**: het portaal schrijft een job in de transactionele outbox
+  (`provisioning_jobs.event_sent = false`) en publiceert daarna een
+  `LifecycleRequested`-event op de EventBridge-bus. De EventBridge-regel start de
+  Step Functions-workflow; een scheduled Lambda publiceert openstaande outbox-jobs
+  als fallback. De workflow-Lambda werkt dezelfde HR-database en audit bij.
 - **Health**: `/healthz` (geen database), `/readyz` (database-ping),
-  `/metrics` (Prometheus-tekst).
-- **Audit** bij elke mutatie: actor, actie, resultaat, correlatie-ID.
+  `/metrics` (Prometheus-tekst, inclusief jobstatussen).
+- **Audit** bij elke mutatie: actor, actie, resultaat, correlatie-ID; daarnaast
+  een best-effort S3-spiegeling in de auditbucket.
 - **RBAC** op basis van Cognito-groepen: `portal-hr`, `portal-beheerder`,
   `portal-auditor`, `portal-developer`.
-- **CSRF**, secure headers, inputvalidatie en foutmeldingen zonder interne
-  details.
+- **CSRF**, secure headers, inputvalidatie en foutmeldingen zonder interne details.
+
+## Databaseschema
+
+De tabellen volgen ontwerp 4.7: `employees`, `roles`, `applications`,
+`role_applications`, `provisioning_jobs`, `audit_events`. Voor de hybride
+import is `import_batches` toegevoegd. SQLAlchemy maakt de tabellen aan bij
+startup en seedt de rollen/applicaties uit de rollenmatrix.
 
 ## Lokaal draaien
 
@@ -51,17 +66,18 @@ python3 -m unittest discover -s tests -v
 
 De tests gebruiken SQLite en een testclient; er is geen AWS of PostgreSQL nodig.
 
-## Productie-configuratie
+## Productie-configuratie (ECS-taskdefinitie in `infra/portal.tf`)
 
 | Variabele | Betekenis |
 |---|---|
-| `DB_HOST`, `DB_PORT`, `DB_NAME` | Aurora-webdatabase |
-| `DB_USER`, `DB_PASSWORD` | uit Secrets Manager |
+| `DB_HOST`, `DB_PORT`, `DB_NAME` | Aurora HR-database (`hr`) |
+| `DB_USER`, `DB_PASSWORD` | uit Secrets Manager (`cs2-dev/hr-db`) |
 | `SECRET_KEY` | Flask-sessies en CSRF |
-| `COGNITO_DOMAIN` | hosted UI-domein, bijvoorbeeld `https://...auth...amazoncognito.com` |
-| `COGNITO_CLIENT_ID` | app client-ID |
-| `COGNITO_CLIENT_SECRET` | app client-secret (uit Secrets Manager) |
-| `COGNITO_REDIRECT_URI` | `http://localhost:8081/oauth2/idpresponse` |
+| `COGNITO_DOMAIN`, `COGNITO_CLIENT_ID`, `COGNITO_CLIENT_SECRET` | Cognito OIDC |
+| `COGNITO_REDIRECT_URI` | `http://localhost:8081/oauth2/idpresponse` (SSM-tunnel) |
+| `EVENT_BUS_NAME` | EventBridge-bus `cs2-dev-cs3-lifecycle` |
+| `AUDIT_BUCKET` | auditbucket uit de identity-stack |
+| `IMPORT_API_TOKEN` | gedeeld token voor de on-prem import-API (uit Secrets Manager) |
 | `DEV_AUTH` | `false` in AWS; `true` alleen lokaal |
 | `SEED_DEMO` | `true` vult een lege database met drie demo-medewerkers |
 | `CSRF_ENABLED` | `true` in productie |
@@ -108,10 +124,8 @@ aws ssm start-session --target "$RUNNER" \
 Open daarna <http://localhost:8081>. De callback-URL is
 `http://localhost:8081/oauth2/idpresponse`.
 
-## Wat nog niet is aangesloten
+## On-prem import-API
 
-- De portal schrijft de aanvraag en audit, maar start nog geen Step
-  Functions-workflow. De koppeling met de identity-workflow is de volgende
-  stap; de losse `cs3-identity`-module doet het echte join/leave al.
-- De productieversie gebruikt EKS in plaats van ECS.
-- Een aparte Aurora HR-database in plaats van de bestaande web-database.
+De hybride koppeling is voorbereid: `POST /api/v1/import/employees` met
+`X-Import-Token` is idempotent op `batch_id` en e-mailadres. Zie
+`../docs/ONPREM-IMPORT.md` voor het contract, het netwerk en de teststappen.

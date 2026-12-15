@@ -1,0 +1,62 @@
+{
+  "_uitleg": "Rollenmatrix van het CS3-ontwerp (hoofdstuk 4.2.1 en 4.3). Het script regelt rol -> Identity Center-groep -> Cognito-groep. De rechten hangen aan de groep; hier staan ze als documentatie en als bron voor de portal- en cloud-RBAC.",
+  "basisgroep": "ino-alle-medewerkers",
+  "beheerde_prefixen": ["ino-", "portal-"],
+  "rollen": {
+    "developer": {
+      "groepen": ["ino-developers"],
+      "cognito_groepen": ["portal-developer"],
+      "apps": ["VS Code", "Git", "terminal", "container-tools", "interne documentatie"],
+      "geen_toegang": ["HR-applicatie", "salarisdata"],
+      "bijzonderheden": "Geen productietoegang zonder aparte approval."
+    },
+    "hr-medewerker": {
+      "groepen": ["ino-hr"],
+      "cognito_groepen": ["portal-hr"],
+      "apps": ["HR-applicatie", "kantoorpakket", "interne portals"],
+      "geen_toegang": ["ontwikkeltools", "cloudbeheer"],
+      "bijzonderheden": "Ziet alleen medewerkers van de eigen vestiging."
+    },
+    "it-beheerder": {
+      "groepen": ["ino-platform-admins"],
+      "cognito_groepen": ["portal-beheerder"],
+      "apps": ["beheertools", "cloudconsole", "monitoring", "SSM"],
+      "geen_toegang": ["salarisdata"],
+      "bijzonderheden": "Break-glass alleen met MFA en audit."
+    },
+    "auditor": {
+      "groepen": ["ino-auditors"],
+      "cognito_groepen": ["portal-auditor"],
+      "apps": ["alleen-lezen auditdashboard", "rapportages"],
+      "geen_toegang": ["werkplek", "HR-applicatie schrijven"],
+      "bijzonderheden": "Geen toegang tot werkplekken."
+    }
+  },
+  "groepen": {
+    "ino-alle-medewerkers": {
+      "omschrijving": "Iedereen in dienst",
+      "platform": "geen",
+      "portal": "medewerker"
+    },
+    "ino-developers": {
+      "omschrijving": "Ontwikkelaars",
+      "platform": "ReadOnly (permission set ReadOnlyAccess), namespace dev",
+      "portal": "developer"
+    },
+    "ino-platform-admins": {
+      "omschrijving": "Beheer van cloud en cluster",
+      "platform": "PlatformAdmin (permission set, MFA, sessie 1 uur)",
+      "portal": "beheerder"
+    },
+    "ino-hr": {
+      "omschrijving": "HR / P&O",
+      "platform": "geen",
+      "portal": "HR (medewerkers inzien en aanmelden)"
+    },
+    "ino-auditors": {
+      "omschrijving": "Audit en compliance",
+      "platform": "Alleen-lezen toegang tot audit",
+      "portal": "auditor"
+    }
+  }
+}

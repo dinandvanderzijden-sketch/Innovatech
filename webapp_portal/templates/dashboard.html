@@ -2,7 +2,7 @@
 {% block titel %}Dashboard · CS3 Portaal{% endblock %}
 {% block inhoud %}
 <h1>Dashboard</h1>
-<p class="sub">Overzicht van de employee lifecycle. De status komt uit de portaal-database; de provisioning zelf loopt via de workflow.</p>
+<p class="sub">Overzicht van de employee lifecycle. De status komt uit de Aurora HR-database; de provisioning zelf loopt via de Step Functions-workflow.</p>
 
 <section class="cards">
   {% for status, aantal in counts.items() %}
@@ -34,6 +34,21 @@
       {% endfor %}
       </tbody>
     </table>
+  </section>
+
+  <section class="panel">
+    <h2>Workflow-jobs</h2>
+    <ul class="audit">
+      {% for j in jobs %}
+      <li>
+        <span class="badge">{{ j.kind }}</span>
+        <span class="status status-{{ j.status|lower }}">{{ j.status }}</span>
+        <span class="muted">#{{ j.employee_id }} · {{ j.current_step or 'wacht op workflow' }}</span>
+      </li>
+      {% else %}
+      <li class="muted">Nog geen provisioning-jobs.</li>
+      {% endfor %}
+    </ul>
   </section>
 
   <section class="panel">

@@ -200,6 +200,8 @@ data "aws_iam_policy_document" "ecs_execution_secrets" {
     resources = [
       aws_secretsmanager_secret.db.arn,
       aws_secretsmanager_secret.web_db.arn,
+      aws_secretsmanager_secret.hr_db.arn,
+      aws_secretsmanager_secret.portal_import.arn,
       aws_secretsmanager_secret.portal_csrf.arn,
       aws_secretsmanager_secret.portal_oidc.arn,
     ]

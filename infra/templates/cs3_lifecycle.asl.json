@@ -1,0 +1,408 @@
+{
+  "Comment": "CS3 employee lifecycle workflow (ontwerp 4.4 en 4.11)",
+  "StartAt": "Valideren",
+  "States": {
+    "Valideren": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "validate",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        },
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "IsOvergeslagen"
+    },
+    "IsOvergeslagen": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.skip",
+          "BooleanEquals": true,
+          "Next": "AlAfgehandeld"
+        }
+      ],
+      "Default": "SoortKeuze"
+    },
+    "AlAfgehandeld": {
+      "Type": "Succeed"
+    },
+    "SoortKeuze": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.kind",
+          "StringEquals": "OFFBOARD",
+          "Next": "ToegangIntrekken"
+        }
+      ],
+      "Default": "Account"
+    },
+    "Account": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "account",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        },
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Werkplek"
+    },
+    "Werkplek": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "workspace",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        },
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 10,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Configureren"
+    },
+    "Configureren": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "configure",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        },
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 20,
+          "MaxAttempts": 15,
+          "BackoffRate": 1.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Toegang"
+    },
+    "Toegang": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "access",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        },
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Afronden"
+    },
+    "ToegangIntrekken": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "revoke_access",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        },
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "WerkplekStoppen"
+    },
+    "WerkplekStoppen": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "stop_workspace",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        },
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Afronden"
+    },
+    "Afronden": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "audit_final",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Succes"
+    },
+    "Succes": {
+      "Type": "Succeed"
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "${lambda_arn}",
+      "Parameters": {
+        "FunctionName": "${lambda_arn}",
+        "Payload": {
+          "action": "mark_failed",
+          "employee_id.$": "$.employee_id",
+          "job_id.$": "$.job_id",
+          "correlation_id.$": "$.correlation_id",
+          "kind.$": "$.kind",
+          "error.$": "$.error"
+        }
+      },
+      "ResultPath": "$.mark_failed_result",
+      "Next": "Mislukt"
+    },
+    "Mislukt": {
+      "Type": "Fail",
+      "Error": "LifecycleWorkflowFailed",
+      "Cause": "Zie audit, DLQ en CloudWatch-logs van de lifecycle-Lambda"
+    }
+  }
+}

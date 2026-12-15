@@ -135,3 +135,16 @@ variable "audit_retention_days" {
   type        = number
   default     = 365
 }
+
+# ---------------------------------------------------------------- CS3
+variable "cs3_workspace_instance_type" {
+  description = "Instance-type van de rolgebonden EC2-werkplek (demo)."
+  type        = string
+  default     = "t3.micro"
+}
+
+variable "cs3_onprem_import_allowed_cidrs" {
+  description = "CIDR-blokken van de on-prem HR-bron die de import-API op de interne ALB mogen bereiken. Leeg = nog geen on-prem koppeling actief."
+  type        = list(string)
+  default     = []
+}

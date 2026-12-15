@@ -1,4 +1,5 @@
 Flask>=3.0,<4
 SQLAlchemy>=2.0,<3
 psycopg2-binary>=2.9,<3
+boto3>=1.34,<2
 gunicorn>=22,<24

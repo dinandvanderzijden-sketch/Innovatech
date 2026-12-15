@@ -13,7 +13,7 @@ sys.path.insert(0, str(HIER))
 from sqlalchemy import select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
-from app import Employee, create_app  # noqa: E402
+from app import Employee, ImportBatch, ProvisioningJob, create_app  # noqa: E402
 
 
 class PortaalTest(unittest.TestCase):
@@ -118,6 +118,77 @@ class PortaalTest(unittest.TestCase):
     def test_api_health_en_rollen(self) -> None:
         self.assertEqual(self.client.get("/api/v1/health").get_json()["status"], "ok")
         self.assertEqual(self.client.get("/api/v1/roles").status_code, 200)
+
+    def test_onboarding_maakt_outbox_job(self) -> None:
+        antwoord = self.client.post("/api/v1/employees", json={
+            "voornaam": "Job", "achternaam": "Test",
+            "email": "job.test@innovatech.example",
+            "afdeling": "IT", "rol": "developer",
+        })
+        self.assertEqual(antwoord.status_code, 202)
+        job_id = antwoord.get_json()["job_id"]
+        with self.sessie() as sessie:
+            job = sessie.get(ProvisioningJob, __import__("uuid").UUID(job_id))
+            self.assertIsNotNone(job)
+            self.assertEqual(job.kind, "ONBOARD")
+            self.assertEqual(job.status, "QUEUED")
+            self.assertFalse(job.event_sent)
+
+    def test_import_api_vereist_token(self) -> None:
+        self.app.config["IMPORT_API_TOKEN"] = "geheim"
+        antwoord = self.client.post("/api/v1/import/employees", json={
+            "batch_id": "batch-1", "employees": [],
+        })
+        self.assertEqual(antwoord.status_code, 401)
+
+    def test_import_api_is_idempotent_op_batch_id_en_email(self) -> None:
+        self.app.config["IMPORT_API_TOKEN"] = "geheim"
+        payload = {
+            "batch_id": "batch-2026-12-15",
+            "source": "onprem-hr",
+            "employees": [{
+                "voornaam": "Onprem", "achternaam": "Medewerker",
+                "email": "onprem.medewerker@innovatech.example",
+                "afdeling": "Finance", "rol": "hr-medewerker",
+                "startdatum": "2027-01-04",
+            }],
+        }
+        eerste = self.client.post("/api/v1/import/employees", json=payload,
+                                  headers={"X-Import-Token": "geheim"})
+        self.assertEqual(eerste.status_code, 202)
+        data = eerste.get_json()
+        self.assertEqual(data["resultaat"]["aantal_geimporteerd"], 1)
+        self.assertEqual(len(data["job_ids"]), 1)
+
+        tweede = self.client.post("/api/v1/import/employees", json=payload,
+                                  headers={"X-Import-Token": "geheim"})
+        self.assertEqual(tweede.status_code, 200)
+        self.assertTrue(tweede.get_json()["idempotent"])
+
+        with self.sessie() as sessie:
+            medewerkers = sessie.scalars(select(Employee).where(
+                Employee.email == "onprem.medewerker@innovatech.example")).all()
+            self.assertEqual(len(medewerkers), 1)
+            self.assertEqual(sessie.scalars(select(ImportBatch)).all()[0].batch_id,
+                             "batch-2026-12-15")
+        status = self.client.get("/api/v1/import/batches/batch-2026-12-15",
+                                 headers={"X-Import-Token": "geheim"})
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.get_json()["imported_count"], 1)
+
+    def test_import_api_slaat_bestaande_email_over(self) -> None:
+        self.app.config["IMPORT_API_TOKEN"] = "geheim"
+        antwoord = self.client.post("/api/v1/import/employees", json={
+            "batch_id": "batch-dubbel",
+            "employees": [{
+                "voornaam": "Daan", "achternaam": "Bakker",
+                "email": "daan.bakker@innovatech.example",
+                "afdeling": "Development", "rol": "developer",
+            }],
+        }, headers={"X-Import-Token": "geheim"})
+        self.assertEqual(antwoord.status_code, 202)
+        self.assertEqual(antwoord.get_json()["resultaat"]["aantal_geimporteerd"], 0)
+        self.assertEqual(antwoord.get_json()["resultaat"]["aantal_overgeslagen"], 1)
 
 
 class AuthTest(unittest.TestCase):

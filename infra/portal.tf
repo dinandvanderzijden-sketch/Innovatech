@@ -46,6 +46,61 @@ resource "aws_secretsmanager_secret_version" "portal_oidc" {
   secret_string = jsonencode({ client_secret = local.cognito_client_secret })
 }
 
+# Gedeeld token voor de on-prem import-API (ontwerp 4.12). De on-prem HR-bron
+# krijgt dit token en gebruikt alleen POST /api/v1/import/employees.
+resource "random_password" "portal_import" {
+  length  = 40
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "portal_import" {
+  name                    = "${local.name}/portal-import-token"
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "portal_import" {
+  secret_id     = aws_secretsmanager_secret.portal_import.id
+  secret_string = jsonencode({ token = random_password.portal_import.result })
+}
+
+# Taakrol van het portaal: alleen EventBridge (outbox) en de S3-auditspiegel.
+data "aws_iam_policy_document" "portal_task_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "portal_task" {
+  statement {
+    sid       = "OutboxEvents"
+    actions   = ["events:PutEvents"]
+    resources = [aws_cloudwatch_event_bus.cs3_lifecycle.arn, "arn:aws:events:${var.aws_region}:${data.aws_caller_identity.current.account_id}:event-bus/*"]
+  }
+
+  statement {
+    sid       = "AuditBucketMirror"
+    actions   = ["s3:PutObject"]
+    resources = ["arn:aws:s3:::${local.identity_outputs.audit_bucket}/audit/*"]
+  }
+}
+
+resource "aws_iam_role" "portal_task" {
+  name               = "${local.name}-portal-task"
+  description        = "Taakrol van het CS3 self-service portaal"
+  assume_role_policy = data.aws_iam_policy_document.portal_task_assume.json
+}
+
+resource "aws_iam_role_policy" "portal_task" {
+  name   = "${local.name}-portal-task"
+  role   = aws_iam_role.portal_task.id
+  policy = data.aws_iam_policy_document.portal_task.json
+}
+
 resource "aws_ecr_repository" "portal" {
   name                 = "${local.name}-portal"
   image_tag_mutability = "MUTABLE"
@@ -114,24 +169,16 @@ resource "aws_security_group_rule" "portal_alb_ingress" {
   cidr_blocks       = [var.platform_vpc_cidr]
 }
 
-resource "aws_security_group_rule" "portal_db_ingress" {
-  type                     = "ingress"
-  description              = "Portaal naar de Aurora-webdatabase"
-  from_port                = 5432
-  to_port                  = 5432
-  protocol                 = "tcp"
-  security_group_id        = aws_security_group.web_db.id
-  source_security_group_id = aws_security_group.portal.id
-}
+resource "aws_security_group_rule" "portal_alb_onprem" {
+  count = length(var.cs3_onprem_import_allowed_cidrs)
 
-resource "aws_security_group_rule" "portal_db_cidr" {
   type              = "ingress"
-  description       = "Portaal-subnetten naar de Aurora-webdatabase"
-  from_port         = 5432
-  to_port           = 5432
+  description       = "On-prem HR-bron naar de import-API op de interne ALB"
+  from_port         = 8081
+  to_port           = 8081
   protocol          = "tcp"
-  security_group_id = aws_security_group.web_db.id
-  cidr_blocks       = local.platform_app_cidrs
+  security_group_id = aws_security_group.alb.id
+  cidr_blocks       = var.cs3_onprem_import_allowed_cidrs
 }
 
 resource "aws_lb_target_group" "portal" {
@@ -175,6 +222,7 @@ resource "aws_ecs_task_definition" "portal" {
   cpu                      = 256
   memory                   = 512
   execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.portal_task.arn
 
   container_definitions = jsonencode([
     {
@@ -189,22 +237,25 @@ resource "aws_ecs_task_definition" "portal" {
 
       environment = [
         { name = "AWS_REGION", value = var.aws_region },
-        { name = "DB_HOST", value = aws_rds_cluster.web.endpoint },
+        { name = "DB_HOST", value = aws_rds_cluster.hr.endpoint },
         { name = "DB_PORT", value = "5432" },
-        { name = "DB_NAME", value = "web" },
+        { name = "DB_NAME", value = "hr" },
         { name = "SEED_DEMO", value = "true" },
         { name = "DEV_AUTH", value = "false" },
         { name = "CSRF_ENABLED", value = "true" },
         { name = "COGNITO_DOMAIN", value = local.cognito_domain },
         { name = "COGNITO_CLIENT_ID", value = local.cognito_client_id },
         { name = "COGNITO_REDIRECT_URI", value = "http://localhost:8081/oauth2/idpresponse" },
+        { name = "EVENT_BUS_NAME", value = aws_cloudwatch_event_bus.cs3_lifecycle.name },
+        { name = "AUDIT_BUCKET", value = local.identity_outputs.audit_bucket },
       ]
 
       secrets = [
-        { name = "DB_USER", valueFrom = "${aws_secretsmanager_secret.web_db.arn}:username::" },
-        { name = "DB_PASSWORD", valueFrom = "${aws_secretsmanager_secret.web_db.arn}:password::" },
+        { name = "DB_USER", valueFrom = "${aws_secretsmanager_secret.hr_db.arn}:username::" },
+        { name = "DB_PASSWORD", valueFrom = "${aws_secretsmanager_secret.hr_db.arn}:password::" },
         { name = "SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.portal_csrf.arn}:password::" },
         { name = "COGNITO_CLIENT_SECRET", valueFrom = "${aws_secretsmanager_secret.portal_oidc.arn}:client_secret::" },
+        { name = "IMPORT_API_TOKEN", valueFrom = "${aws_secretsmanager_secret.portal_import.arn}:token::" },
       ]
 
       logConfiguration = {
@@ -257,6 +308,7 @@ resource "aws_ecs_service" "portal" {
   depends_on = [
     aws_lb_listener.portal,
     aws_iam_role_policy.ecs_execution_secrets,
+    aws_iam_role_policy.portal_task,
   ]
 
   tags = { Name = "${local.name}-portal" }

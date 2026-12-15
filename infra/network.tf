@@ -54,6 +54,34 @@ resource "aws_subnet" "workload_private" {
   }
 }
 
+resource "aws_subnet" "workload_workspace" {
+  for_each = local.workload_workspace_subnets
+
+  vpc_id                  = aws_vpc.workload.id
+  cidr_block              = each.value.cidr
+  availability_zone       = each.value.az
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "${local.name}-${each.key}"
+    Tier = "workspace"
+  }
+}
+
+resource "aws_subnet" "workload_data" {
+  for_each = local.workload_data_subnets
+
+  vpc_id                  = aws_vpc.workload.id
+  cidr_block              = each.value.cidr
+  availability_zone       = each.value.az
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "${local.name}-${each.key}"
+    Tier = "hr-data"
+  }
+}
+
 resource "aws_subnet" "workload_public" {
   for_each = local.workload_public_subnet
 
@@ -189,6 +217,20 @@ resource "aws_route_table_association" "workload_private" {
   for_each = local.workload_private_subnets
 
   subnet_id      = aws_subnet.workload_private[each.key].id
+  route_table_id = aws_route_table.workload_private.id
+}
+
+resource "aws_route_table_association" "workload_workspace" {
+  for_each = local.workload_workspace_subnets
+
+  subnet_id      = aws_subnet.workload_workspace[each.key].id
+  route_table_id = aws_route_table.workload_private.id
+}
+
+resource "aws_route_table_association" "workload_data" {
+  for_each = local.workload_data_subnets
+
+  subnet_id      = aws_subnet.workload_data[each.key].id
   route_table_id = aws_route_table.workload_private.id
 }
 

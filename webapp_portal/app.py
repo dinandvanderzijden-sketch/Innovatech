@@ -3,11 +3,11 @@
 Een kleine Flask-monoliet met drie lagen:
   * presentatie: templates + CSS;
   * applicatie: routes, RBAC, validatie en audit;
-  * data: SQLAlchemy op PostgreSQL (Aurora) of SQLite in tests.
+  * data: SQLAlchemy op PostgreSQL (Aurora HR) of SQLite in tests.
 
-De ALB doet de OIDC-login via Cognito en geeft de gebruiker door in de
-headers x-amzn-oidc-accesstoken / x-amzn-oidc-identity. De app vertrouwt die
-headers alleen achter de ALB; lokaal kan DEV_AUTH=true gebruikt worden.
+De app doet de OIDC-login via de Cognito-pool uit de CS3 identity-stack en
+schrijft aanvragen + outbox-jobs weg. Een EventBridge-regel start de
+Step Functions-workflow die de daadwerkelijke provisioning uitvoert.
 """
 from __future__ import annotations
 
@@ -26,8 +26,11 @@ from urllib.parse import quote_plus
 
 from flask import (Flask, abort, g, jsonify, redirect, render_template, request,
                    session, url_for)
-from sqlalchemy import DateTime, Integer, String, Text, create_engine, func, select, text
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, String,
+                        Table, Text, Uuid, create_engine, func, select, text)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import (DeclarativeBase, Mapped, Session, mapped_column,
+                            relationship)
 
 ROLES = {
     "developer": {
@@ -52,41 +55,125 @@ ROLES = {
     },
 }
 STATUSSEN = ["PENDING", "PROVISIONING", "ACTIVE", "FAILED", "OFFBOARDING", "OFFBOARDED"]
+JOB_STATUSSEN = ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
 
 
 class Base(DeclarativeBase):
     pass
 
 
-class Employee(Base):
-    __tablename__ = "portal_employees"
+role_applications = Table(
+    "role_applications",
+    Base.metadata,
+    Column("role_id", Uuid, ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True),
+    Column("application_id", Uuid, ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True),
+)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    voornaam: Mapped[str] = mapped_column(String(80))
-    achternaam: Mapped[str] = mapped_column(String(80))
+
+class Role(Base):
+    __tablename__ = "roles"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(60), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Application(Base):
+    __tablename__ = "applications"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Employee(Base):
+    __tablename__ = "employees"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_no: Mapped[str | None] = mapped_column(String(40), unique=True, nullable=True)
+    voornaam: Mapped[str] = mapped_column("first_name", String(80))
+    achternaam: Mapped[str] = mapped_column("last_name", String(80))
     email: Mapped[str] = mapped_column(String(200), unique=True)
-    afdeling: Mapped[str] = mapped_column(String(80))
-    rol: Mapped[str] = mapped_column(String(40))
+    afdeling: Mapped[str] = mapped_column("department", String(80))
+    role_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("roles.id"), nullable=False)
+    role: Mapped[Role] = relationship(lazy="joined")
     status: Mapped[str] = mapped_column(String(20), default="PENDING")
-    startdatum: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    einddatum: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    correlatie_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    fout: Mapped[str | None] = mapped_column(Text, nullable=True)
-    aangemaakt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    gewijzigd: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    startdatum: Mapped[str | None] = mapped_column("start_date", String(20), nullable=True)
+    einddatum: Mapped[str | None] = mapped_column("end_date", String(20), nullable=True)
+    idp_user_id: Mapped[str | None] = mapped_column("idp_user_id", String(200), nullable=True)
+    workspace_id: Mapped[str | None] = mapped_column("workspace_id", String(80), nullable=True)
+    correlatie_id: Mapped[str | None] = mapped_column("correlation_id", String(64), nullable=True)
+    fout: Mapped[str | None] = mapped_column("error", Text, nullable=True)
+    aangemaakt: Mapped[datetime] = mapped_column(
+        "created_at", DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    gewijzigd: Mapped[datetime] = mapped_column(
+        "updated_at", DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    created_by: Mapped[str] = mapped_column("created_by", String(200), default="system")
+
+    @property
+    def rol(self) -> str | None:
+        return self.role.name if self.role else None
+
+
+class ProvisioningJob(Base):
+    __tablename__ = "provisioning_jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20), default="ONBOARD")
+    status: Mapped[str] = mapped_column(String(20), default="QUEUED")
+    current_step: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    correlation_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    event_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AuditEvent(Base):
-    __tablename__ = "portal_audit_events"
+    __tablename__ = "audit_events"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    medewerker_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    correlatie_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tijd: Mapped[datetime] = mapped_column(
+        "occurred_at", DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     actor: Mapped[str] = mapped_column(String(200))
-    actie: Mapped[str] = mapped_column(String(80))
-    resultaat: Mapped[str] = mapped_column(String(20), default="ok")
-    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
-    tijd: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    actie: Mapped[str] = mapped_column("action", String(80))
+    entity: Mapped[str] = mapped_column(String(40), default="employee")
+    entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    before: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after: Mapped[str | None] = mapped_column(Text, nullable=True)
+    correlatie_id: Mapped[str | None] = mapped_column("correlation_id", String(64), nullable=True)
+    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resultaat: Mapped[str] = mapped_column("result", String(20), default="ok")
+
+    @property
+    def detail(self) -> str | None:
+        return self.after
+
+    @property
+    def medewerker_id(self) -> int | None:
+        try:
+            return int(self.entity_id) if self.entity_id else None
+        except ValueError:
+            return None
+
+
+class ImportBatch(Base):
+    __tablename__ = "import_batches"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    batch_id: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    source: Mapped[str] = mapped_column(String(60), default="onprem")
+    actor: Mapped[str] = mapped_column(String(200))
+    employee_count: Mapped[int] = mapped_column(Integer, default=0)
+    imported_count: Mapped[int] = mapped_column(Integer, default=0)
+    skipped_count: Mapped[int] = mapped_column(Integer, default=0)
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 def _database_url() -> str:
@@ -95,7 +182,7 @@ def _database_url() -> str:
         return url
     host = os.environ.get("DB_HOST", "")
     port = os.environ.get("DB_PORT", "5432")
-    name = os.environ.get("DB_NAME", "web")
+    name = os.environ.get("DB_NAME", "hr")
     user = os.environ.get("DB_USER", "")
     password = os.environ.get("DB_PASSWORD", "")
     if not host or not user:
@@ -163,6 +250,57 @@ def _exchange_code(domain: str, client_id: str, client_secret: str,
         return json.loads(antwoord.read().decode())
 
 
+def _aws_client(service: str) -> Any:
+    import boto3
+    from botocore.config import Config
+    return boto3.client(
+        service,
+        region_name=os.environ.get("AWS_REGION", "eu-central-1"),
+        config=Config(connect_timeout=2, read_timeout=3, retries={"max_attempts": 1}),
+    )
+
+
+def _publish_event(bus_name: str, detail: dict[str, Any]) -> bool:
+    if not bus_name:
+        return False
+    try:
+        client = _aws_client("events")
+        antwoord = client.put_events(Entries=[{
+            "Source": "cs3.portal",
+            "DetailType": "LifecycleRequested",
+            "EventBusName": bus_name,
+            "Detail": json.dumps(detail, separators=(",", ":")),
+        }])
+        return int(antwoord.get("FailedEntryCount", 0)) == 0
+    except Exception:
+        return False
+
+
+def _spiegel_audit(bucket: str, actor: str, actie: str, medewerker_id: int | None,
+                   resultaat: str, detail: dict[str, Any], correlatie_id: str | None) -> None:
+    if not bucket:
+        return
+    try:
+        client = _aws_client("s3")
+        nu = datetime.now(timezone.utc)
+        regel = {
+            "tijd": nu.isoformat(timespec="seconds"),
+            "correlatie_id": correlatie_id,
+            "uitvoerder": actor,
+            "actie": actie,
+            "medewerker_id": medewerker_id,
+            "resultaat": resultaat,
+            "detail": detail,
+        }
+        sleutel = f"audit/{nu:%Y/%m/%d}/{uuid.uuid4().hex}.json"
+        client.put_object(Bucket=bucket, Key=sleutel,
+                          Body=json.dumps(regel, ensure_ascii=False).encode("utf-8"),
+                          ContentType="application/json", ServerSideEncryption="AES256")
+    except Exception:
+        # De auditregel staat al in Aurora; de S3-spiegel is een aanvulling.
+        pass
+
+
 def create_app(database_url: str | None = None, seed_demo: bool | None = None,
                dev_auth: bool | None = None) -> Flask:
     app = Flask(__name__)
@@ -175,6 +313,9 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
     app.config["COGNITO_CLIENT_SECRET"] = os.environ.get("COGNITO_CLIENT_SECRET", "")
     app.config["COGNITO_REDIRECT_URI"] = os.environ.get(
         "COGNITO_REDIRECT_URI", "http://localhost:8081/oauth2/idpresponse")
+    app.config["EVENT_BUS_NAME"] = os.environ.get("EVENT_BUS_NAME", "")
+    app.config["AUDIT_BUCKET"] = os.environ.get("AUDIT_BUCKET", "")
+    app.config["IMPORT_API_TOKEN"] = os.environ.get("IMPORT_API_TOKEN", "")
 
     url = database_url or _database_url()
     engine_kwargs = {"pool_pre_ping": True, "future": True}
@@ -188,6 +329,7 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
         if seed_demo is None else seed_demo
     if seed:
         _seed(engine)
+    _seed_roles(engine)
 
     def db() -> Session:
         return Session(engine, expire_on_commit=False)
@@ -196,10 +338,42 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
               resultaat: str = "ok", detail: dict[str, Any] | None = None,
               correlatie_id: str | None = None) -> None:
         sessie.add(AuditEvent(
-            medewerker_id=medewerker_id, correlatie_id=correlatie_id,
+            entity="employee",
+            entity_id=str(medewerker_id) if medewerker_id is not None else None,
+            correlatie_id=correlatie_id,
             actor=g.user["email"], actie=actie, resultaat=resultaat,
-            detail=json.dumps(detail or {}, ensure_ascii=False),
+            after=json.dumps(detail or {}, ensure_ascii=False),
+            source_ip=request.remote_addr if request else None,
         ))
+
+    def mirror(actie: str, medewerker_id: int | None, correlatie_id: str | None,
+               detail: dict[str, Any] | None = None, resultaat: str = "ok") -> None:
+        _spiegel_audit(app.config["AUDIT_BUCKET"], g.user["email"], actie,
+                       medewerker_id, resultaat, detail or {}, correlatie_id)
+
+    def publish_job(job: ProvisioningJob, detail: dict[str, Any]) -> bool:
+        verstuurd = _publish_event(app.config["EVENT_BUS_NAME"], detail)
+        if verstuurd:
+            with db() as sessie:
+                rij = sessie.get(ProvisioningJob, job.id)
+                if rij is not None:
+                    rij.event_sent = True
+                    sessie.commit()
+        return verstuurd
+
+    def maak_job(sessie: Session, medewerker: Employee, kind: str) -> ProvisioningJob:
+        correlatie = uuid.uuid4().hex
+        job = ProvisioningJob(
+            id=uuid.uuid4(), employee_id=medewerker.id, kind=kind,
+            status="QUEUED", correlation_id=correlatie, event_sent=False,
+        )
+        medewerker.correlatie_id = correlatie
+        sessie.add(job)
+        return job
+
+    def job_detail(job: ProvisioningJob, medewerker_id: int) -> dict[str, Any]:
+        return {"employee_id": int(medewerker_id), "job_id": str(job.id),
+                "correlation_id": job.correlation_id, "kind": job.kind}
 
     def csrf_token() -> str:
         if "csrf" not in session:
@@ -212,6 +386,12 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
                    "/login", "/oauth2/idpresponse", "/logout")
         if request.path in publiek or request.path.startswith("/static/"):
             g.user = {"email": "system", "naam": "system", "rol": "system", "groepen": []}
+            return
+        if request.path.startswith("/api/v1/import/"):
+            # De import-API gebruikt een eigen gedeeld token (on-prem koppeling)
+            # en is geen gebruikerssessie; de route controleert het token zelf.
+            g.user = {"email": "onprem-import", "naam": "on-prem import",
+                      "rol": "system", "groepen": []}
             return
         gebruiker = _huidige_gebruiker(bool(app.config["DEV_AUTH"]))
         if gebruiker is None:
@@ -247,14 +427,30 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             return wrapper
         return decorator
 
+    def rol_of_abort(sessie: Session, rol_naam: str) -> Role:
+        rol = sessie.scalar(select(Role).where(Role.name == rol_naam))
+        if rol is None:
+            abort(400, "Onbekende rol")
+        return rol
+
     def employee_json(m: Employee) -> dict[str, Any]:
         return {
-            "id": m.id, "voornaam": m.voornaam, "achternaam": m.achternaam,
+            "id": m.id, "employee_no": m.employee_no,
+            "voornaam": m.voornaam, "achternaam": m.achternaam,
             "email": m.email, "afdeling": m.afdeling, "rol": m.rol,
             "status": m.status, "startdatum": m.startdatum, "einddatum": m.einddatum,
+            "idp_user_id": m.idp_user_id, "workspace_id": m.workspace_id,
             "correlatie_id": m.correlatie_id, "fout": m.fout,
             "aangemaakt": m.aangemaakt.isoformat() if m.aangemaakt else None,
         }
+
+    def check_import_token() -> None:
+        verwacht = app.config.get("IMPORT_API_TOKEN") or ""
+        if not verwacht:
+            abort(503, "Import-API is niet geconfigureerd")
+        gekregen = request.headers.get("X-Import-Token", "")
+        if not gekregen or not secrets.compare_digest(verwacht, gekregen):
+            abort(401, "Ongeldig importtoken")
 
     @app.get("/login")
     def login():
@@ -319,6 +515,10 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             regels = [f'portal_employees{{status="{s}"}} {sessie.scalar(select(func.count()).select_from(Employee).where(Employee.status == s)) or 0}'
                       for s in STATUSSEN]
             regels.append(f"portal_employees_total {sessie.scalar(select(func.count()).select_from(Employee)) or 0}")
+            regels.extend(
+                f'portal_jobs{{status="{s}"}} {sessie.scalar(select(func.count()).select_from(ProvisioningJob).where(ProvisioningJob.status == s)) or 0}'
+                for s in JOB_STATUSSEN
+            )
         return "\n".join(regels) + "\n", 200, {"Content-Type": "text/plain; version=0.0.4"}
 
     @app.get("/")
@@ -328,9 +528,14 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             counts = {s: sessie.scalar(select(func.count()).select_from(Employee).where(Employee.status == s)) or 0
                       for s in STATUSSEN}
             recent = sessie.scalars(select(Employee).order_by(Employee.gewijzigd.desc()).limit(8)).all()
-            audit_rows = sessie.scalars(select(AuditEvent).order_by(AuditEvent.tijd.desc()).limit(8)).all()
+            audit_rows = sessie.scalars(
+                select(AuditEvent).where(AuditEvent.entity == "employee")
+                .order_by(AuditEvent.tijd.desc()).limit(8)).all()
+            jobs = sessie.scalars(
+                select(ProvisioningJob).order_by(ProvisioningJob.created_at.desc()).limit(8)).all()
         return render_template("dashboard.html", counts=counts, recent=recent,
-                               audit_rows=audit_rows, rollen=ROLES, csrf_token=csrf_token())
+                               audit_rows=audit_rows, jobs=jobs, rollen=ROLES,
+                               csrf_token=csrf_token())
 
     @app.route("/employees", methods=["GET", "POST"])
     @require("hr", "it", "auditor")
@@ -340,13 +545,20 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
                 abort(403)
             velden = _lees_medewerker(request.form)
             with db() as sessie:
-                m = Employee(**velden, status="PENDING", correlatie_id=uuid.uuid4().hex)
+                rol = rol_of_abort(sessie, velden.pop("rol"))
+                m = Employee(**velden, role=rol, status="PENDING", created_by=g.user["email"])
                 sessie.add(m)
                 sessie.flush()
-                audit(sessie, "onboarding_aangevraagd", m.id, correlatie_id=m.correlatie_id,
-                      detail={"rol": m.rol})
+                job = maak_job(sessie, m, "ONBOARD")
+                sessie.flush()
+                audit(sessie, "onboarding_aangevraagd", m.id, correlatie_id=job.correlation_id,
+                      detail={"rol": rol.name})
+                detail = job_detail(job, m.id)
+                mid = m.id
                 sessie.commit()
-            return redirect(url_for("employee_detail", medewerker_id=m.id), code=303)
+            publish_job(job, detail)
+            mirror("onboarding_aangevraagd", mid, job.correlation_id, {"rol": rol.name})
+            return redirect(url_for("employee_detail", medewerker_id=mid), code=303)
 
         status = request.args.get("status", "").strip()
         rol = request.args.get("role", "").strip()
@@ -356,7 +568,7 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             if status:
                 stmt = stmt.where(Employee.status == status)
             if rol:
-                stmt = stmt.where(Employee.rol == rol)
+                stmt = stmt.where(Employee.role.has(Role.name == rol))
             if q:
                 like = f"%{q}%"
                 stmt = stmt.where((Employee.voornaam.ilike(like)) | (Employee.achternaam.ilike(like))
@@ -374,9 +586,12 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             if m is None:
                 abort(404)
             events = sessie.scalars(select(AuditEvent)
-                                    .where(AuditEvent.medewerker_id == medewerker_id)
+                                    .where(AuditEvent.entity_id == str(medewerker_id))
                                     .order_by(AuditEvent.tijd.desc()).limit(50)).all()
-        return render_template("employee.html", employee=m, events=events,
+            jobs = sessie.scalars(select(ProvisioningJob)
+                                  .where(ProvisioningJob.employee_id == medewerker_id)
+                                  .order_by(ProvisioningJob.created_at.desc()).limit(10)).all()
+        return render_template("employee.html", employee=m, events=events, jobs=jobs,
                                rollen=ROLES, csrf_token=csrf_token())
 
     @app.post("/employees/<int:medewerker_id>/offboard")
@@ -392,10 +607,15 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             m.status = "OFFBOARDING"
             m.einddatum = einddatum
             m.gewijzigd = datetime.now(timezone.utc)
-            m.correlatie_id = uuid.uuid4().hex
-            audit(sessie, "offboarding_aangevraagd", m.id, correlatie_id=m.correlatie_id,
+            job = maak_job(sessie, m, "OFFBOARD")
+            sessie.flush()
+            audit(sessie, "offboarding_aangevraagd", m.id, correlatie_id=job.correlation_id,
                   detail={"einddatum": einddatum})
+            detail = job_detail(job, m.id)
+            cid = job.correlation_id
             sessie.commit()
+        publish_job(job, detail)
+        mirror("offboarding_aangevraagd", medewerker_id, cid, {"einddatum": einddatum})
         return redirect(url_for("employee_detail", medewerker_id=medewerker_id), code=303)
 
     @app.post("/employees/<int:medewerker_id>/retry")
@@ -407,12 +627,22 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
                 abort(404)
             if m.status != "FAILED":
                 abort(409, "Alleen een FAILED-aanvraag kan opnieuw")
+            laatste = sessie.scalar(
+                select(ProvisioningJob).where(ProvisioningJob.employee_id == medewerker_id)
+                .order_by(ProvisioningJob.created_at.desc()).limit(1))
+            kind = laatste.kind if laatste is not None else "ONBOARD"
             m.status = "PENDING"
             m.fout = None
             m.gewijzigd = datetime.now(timezone.utc)
-            m.correlatie_id = uuid.uuid4().hex
-            audit(sessie, "retry_aangevraagd", m.id, correlatie_id=m.correlatie_id)
+            job = maak_job(sessie, m, kind)
+            sessie.flush()
+            audit(sessie, "retry_aangevraagd", m.id, correlatie_id=job.correlation_id,
+                  detail={"kind": kind})
+            detail = job_detail(job, m.id)
+            cid = job.correlation_id
             sessie.commit()
+        publish_job(job, detail)
+        mirror("retry_aangevraagd", medewerker_id, cid, {"kind": kind})
         return redirect(url_for("employee_detail", medewerker_id=medewerker_id), code=303)
 
     @app.get("/roles")
@@ -444,13 +674,20 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
         data = request.get_json(silent=True) or {}
         velden = _lees_medewerker(data)
         with db() as sessie:
-            m = Employee(**velden, status="PENDING", correlatie_id=uuid.uuid4().hex)
+            rol = rol_of_abort(sessie, velden.pop("rol"))
+            m = Employee(**velden, role=rol, status="PENDING", created_by=g.user["email"])
             sessie.add(m)
             sessie.flush()
-            audit(sessie, "onboarding_aangevraagd", m.id, correlatie_id=m.correlatie_id,
-                  detail={"rol": m.rol})
+            job = maak_job(sessie, m, "ONBOARD")
+            sessie.flush()
+            audit(sessie, "onboarding_aangevraagd", m.id, correlatie_id=job.correlation_id,
+                  detail={"rol": rol.name})
+            detail = job_detail(job, m.id)
+            antwoord = {"job_id": str(job.id), "employee": employee_json(m)}
             sessie.commit()
-        return jsonify({"job_id": m.correlatie_id, "employee": employee_json(m)}), 202
+        publish_job(job, detail)
+        mirror("onboarding_aangevraagd", m.id, job.correlation_id, {"rol": rol.name})
+        return jsonify(antwoord), 202
 
     @app.get("/api/v1/employees/<int:medewerker_id>")
     @require("hr", "it", "auditor")
@@ -465,14 +702,22 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
         data = request.get_json(silent=True) or {}
         with db() as sessie:
             m = _api_employee(sessie, medewerker_id)
+            if m.status == "OFFBOARDED":
+                abort(409, "Al uit dienst")
             m.status = "OFFBOARDING"
             m.einddatum = data.get("einddatum") or date.today().isoformat()
             m.gewijzigd = datetime.now(timezone.utc)
-            m.correlatie_id = uuid.uuid4().hex
-            audit(sessie, "offboarding_aangevraagd", m.id, correlatie_id=m.correlatie_id,
+            job = maak_job(sessie, m, "OFFBOARD")
+            sessie.flush()
+            audit(sessie, "offboarding_aangevraagd", m.id, correlatie_id=job.correlation_id,
                   detail={"einddatum": m.einddatum})
+            detail = job_detail(job, m.id)
+            cid = job.correlation_id
+            antwoord = {"job_id": str(job.id), "employee": employee_json(m)}
             sessie.commit()
-        return jsonify({"job_id": m.correlatie_id, "employee": employee_json(m)}), 202
+        publish_job(job, detail)
+        mirror("offboarding_aangevraagd", medewerker_id, cid, {"einddatum": m.einddatum})
+        return jsonify(antwoord), 202
 
     @app.post("/api/v1/employees/<int:medewerker_id>/retry")
     @require("it")
@@ -481,13 +726,23 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
             m = _api_employee(sessie, medewerker_id)
             if m.status != "FAILED":
                 abort(409, "Alleen een FAILED-aanvraag kan opnieuw")
+            laatste = sessie.scalar(
+                select(ProvisioningJob).where(ProvisioningJob.employee_id == medewerker_id)
+                .order_by(ProvisioningJob.created_at.desc()).limit(1))
+            kind = laatste.kind if laatste is not None else "ONBOARD"
             m.status = "PENDING"
             m.fout = None
             m.gewijzigd = datetime.now(timezone.utc)
-            m.correlatie_id = uuid.uuid4().hex
-            audit(sessie, "retry_aangevraagd", m.id, correlatie_id=m.correlatie_id)
+            job = maak_job(sessie, m, kind)
+            sessie.flush()
+            audit(sessie, "retry_aangevraagd", m.id, correlatie_id=job.correlation_id,
+                  detail={"kind": kind})
+            detail = job_detail(job, m.id)
+            cid = job.correlation_id
             sessie.commit()
-        return jsonify({"job_id": m.correlatie_id}), 202
+        publish_job(job, detail)
+        mirror("retry_aangevraagd", medewerker_id, cid, {"kind": kind})
+        return jsonify({"job_id": str(job.id)}), 202
 
     @app.get("/api/v1/employees/<int:medewerker_id>/audit")
     @require("hr", "it", "auditor")
@@ -495,16 +750,104 @@ def create_app(database_url: str | None = None, seed_demo: bool | None = None,
         with db() as sessie:
             _api_employee(sessie, medewerker_id)
             events = sessie.scalars(select(AuditEvent)
-                                    .where(AuditEvent.medewerker_id == medewerker_id)
+                                    .where(AuditEvent.entity_id == str(medewerker_id))
                                     .order_by(AuditEvent.tijd.desc()).limit(100)).all()
         return jsonify([{"actor": e.actor, "actie": e.actie, "resultaat": e.resultaat,
-                         "tijd": e.tijd.isoformat(), "detail": json.loads(e.detail or "{}")}
+                         "tijd": e.tijd.isoformat(), "correlatie_id": e.correlatie_id,
+                         "detail": json.loads(e.after or "{}")}
                         for e in events])
 
     @app.get("/api/v1/roles")
     @require("hr", "it")
     def api_roles():
         return jsonify(ROLES)
+
+    # ---------------------------------------------------------------- import-API (hybride/on-prem)
+    @app.post("/api/v1/import/employees")
+    def api_import_employees():
+        check_import_token()
+        data = request.get_json(silent=True) or {}
+        batch_id = str(data.get("batch_id") or "").strip()[:120]
+        if not batch_id:
+            abort(400, "batch_id is verplicht")
+        invoer = data.get("employees")
+        if not isinstance(invoer, list) or not invoer or len(invoer) > 200:
+            abort(400, "employees moet een niet-lege lijst zijn (maximaal 200)")
+        bron = str(data.get("source") or "onprem")[:60]
+        schoon = [_lees_medewerker(item if isinstance(item, dict) else {}) for item in invoer]
+
+        with db() as sessie:
+            bestaand = sessie.scalar(select(ImportBatch).where(ImportBatch.batch_id == batch_id))
+            if bestaand is not None:
+                return jsonify({"batch_id": batch_id, "idempotent": True,
+                                "resultaat": json.loads(bestaand.result_json or "{}")}), 200
+
+        geimporteerd: list[dict[str, Any]] = []
+        overgeslagen: list[dict[str, Any]] = []
+        te_publiceren: list[tuple[ProvisioningJob, dict[str, Any]]] = []
+        with db() as sessie:
+            for velden in schoon:
+                rol_naam = velden.pop("rol")
+                bestaande_medewerker = sessie.scalar(
+                    select(Employee).where(func.lower(Employee.email) == velden["email"].lower()))
+                if bestaande_medewerker is not None:
+                    overgeslagen.append({"email": velden["email"],
+                                         "reden": "bestaat al",
+                                         "employee_id": bestaande_medewerker.id})
+                    continue
+                rol = rol_of_abort(sessie, rol_naam)
+                m = Employee(**velden, role=rol, status="PENDING", created_by="onprem-import")
+                sessie.add(m)
+                sessie.flush()
+                job = maak_job(sessie, m, "ONBOARD")
+                sessie.flush()
+                audit(sessie, "onboarding_aangevraagd", m.id, correlatie_id=job.correlation_id,
+                      detail={"rol": rol.name, "bron": "import", "batch_id": batch_id})
+                detail = job_detail(job, m.id)
+                te_publiceren.append((job, detail))
+                geimporteerd.append({"employee_id": m.id, "email": m.email,
+                                     "job_id": str(job.id), "correlatie_id": job.correlation_id})
+            resultaat = {"batch_id": batch_id, "geimporteerd": geimporteerd,
+                         "overgeslagen": overgeslagen,
+                         "aantal_geimporteerd": len(geimporteerd),
+                         "aantal_overgeslagen": len(overgeslagen)}
+            sessie.add(ImportBatch(
+                id=uuid.uuid4(), batch_id=batch_id, source=bron, actor=g.user["email"],
+                employee_count=len(schoon), imported_count=len(geimporteerd),
+                skipped_count=len(overgeslagen),
+                result_json=json.dumps(resultaat, ensure_ascii=False)))
+            try:
+                sessie.commit()
+            except IntegrityError:
+                sessie.rollback()
+                bestaand = sessie.scalar(select(ImportBatch).where(ImportBatch.batch_id == batch_id))
+                if bestaand is not None:
+                    return jsonify({"batch_id": batch_id, "idempotent": True,
+                                    "resultaat": json.loads(bestaand.result_json or "{}")}), 200
+                raise
+
+        for job, detail in te_publiceren:
+            publish_job(job, detail)
+            mirror("onboarding_aangevraagd", detail["employee_id"], job.correlation_id,
+                   {"bron": "import", "batch_id": batch_id})
+        return jsonify({"batch_id": batch_id, "job_ids": [str(j.id) for j, _ in te_publiceren],
+                        "resultaat": resultaat}), 202
+
+    @app.get("/api/v1/import/batches/<batch_id>")
+    def api_import_batch(batch_id: str):
+        check_import_token()
+        with db() as sessie:
+            bat = sessie.scalar(select(ImportBatch).where(ImportBatch.batch_id == batch_id))
+            if bat is None:
+                abort(404)
+            antwoord = {
+                "batch_id": bat.batch_id, "source": bat.source, "actor": bat.actor,
+                "employee_count": bat.employee_count, "imported_count": bat.imported_count,
+                "skipped_count": bat.skipped_count,
+                "created_at": bat.created_at.isoformat() if bat.created_at else None,
+                "resultaat": json.loads(bat.result_json or "{}"),
+            }
+        return jsonify(antwoord)
 
     return app
 
@@ -528,7 +871,7 @@ def _lees_medewerker(data: Any) -> dict[str, Any]:
 def _init_schema(engine) -> None:
     """Wacht kort op een koude Aurora en maak daarna de tabellen."""
     laatste: Exception | None = None
-    for poging in range(12):
+    for poging in range(30):
         try:
             Base.metadata.create_all(engine)
             return
@@ -538,10 +881,31 @@ def _init_schema(engine) -> None:
     raise RuntimeError(f"Database-schema kon niet worden aangemaakt: {laatste}") from laatste
 
 
+def _seed_roles(engine) -> None:
+    with Session(engine) as sessie:
+        if sessie.scalar(select(func.count()).select_from(Role)):
+            return
+        for naam, rol in ROLES.items():
+            rol_rij = Role(id=uuid.uuid4(), name=naam, description=rol["label"])
+            sessie.add(rol_rij)
+            sessie.flush()
+            for app_naam in rol["apps"]:
+                app = sessie.scalar(select(Application).where(Application.name == app_naam))
+                if app is None:
+                    app = Application(id=uuid.uuid4(), name=app_naam, description="Rolapplicatie")
+                    sessie.add(app)
+                    sessie.flush()
+                sessie.execute(role_applications.insert().values(
+                    role_id=rol_rij.id, application_id=app.id))
+        sessie.commit()
+
+
 def _seed(engine) -> None:
     with Session(engine) as sessie:
         if sessie.scalar(select(func.count()).select_from(Employee)):
             return
+        _seed_roles(engine)
+        rollen = {r.name: r for r in sessie.scalars(select(Role)).all()}
         demo = [
             ("Sanne", "de Vries", "sanne.devries@innovatech.example", "IT", "it-beheerder", "ACTIVE"),
             ("Daan", "Bakker", "daan.bakker@innovatech.example", "Development", "developer", "PENDING"),
@@ -549,8 +913,8 @@ def _seed(engine) -> None:
         ]
         for voornaam, achternaam, email, afdeling, rol, status in demo:
             sessie.add(Employee(voornaam=voornaam, achternaam=achternaam, email=email,
-                                afdeling=afdeling, rol=rol, status=status,
-                                correlatie_id=uuid.uuid4().hex))
+                                afdeling=afdeling, role=rollen[rol], status=status,
+                                correlatie_id=uuid.uuid4().hex, created_by="system"))
         sessie.commit()
 
 

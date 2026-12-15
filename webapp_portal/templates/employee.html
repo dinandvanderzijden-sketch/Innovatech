@@ -13,6 +13,8 @@
       <dt>Startdatum</dt><dd>{{ employee.startdatum or '—' }}</dd>
       <dt>Einddatum</dt><dd>{{ employee.einddatum or '—' }}</dd>
       <dt>Correlatie-ID</dt><dd class="mono">{{ employee.correlatie_id or '—' }}</dd>
+      <dt>IdP-account</dt><dd class="mono">{{ employee.idp_user_id or '—' }}</dd>
+      <dt>Werkplek</dt><dd class="mono">{{ employee.workspace_id or '—' }}</dd>
       <dt>Laatst gewijzigd</dt><dd>{{ employee.gewijzigd.strftime('%d-%m-%Y %H:%M') }}</dd>
     </dl>
     {% if employee.fout %}<p class="error">Fout: {{ employee.fout }}</p>{% endif %}
@@ -36,6 +38,28 @@
     {% if g.user.rol == 'auditor' %}<p class="muted">Auditor heeft alleen leesrechten.</p>{% endif %}
   </section>
 </div>
+
+<section class="panel">
+  <h2>Provisioning-jobs (Step Functions)</h2>
+  <table>
+    <thead><tr><th>Job</th><th>Soort</th><th>Status</th><th>Stap</th><th>Pogingen</th><th>Laatste fout</th><th>Aangemaakt</th></tr></thead>
+    <tbody>
+    {% for j in jobs %}
+      <tr>
+        <td class="mono muted">{{ j.id }}</td>
+        <td>{{ j.kind }}</td>
+        <td><span class="status status-{{ j.status|lower }}">{{ j.status }}</span></td>
+        <td>{{ j.current_step or '—' }}</td>
+        <td>{{ j.attempts }}</td>
+        <td class="muted">{{ j.last_error or '—' }}</td>
+        <td class="muted">{{ j.created_at.strftime('%d-%m-%Y %H:%M:%S') }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="muted">Nog geen provisioning-jobs.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
 
 <section class="panel">
   <h2>Audit trail</h2>
