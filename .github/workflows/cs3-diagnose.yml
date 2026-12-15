@@ -31,49 +31,14 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Status verzamelen
-        run: |
-          {
-            echo "=== RDS clusters ==="
-            aws rds describe-db-clusters \
-              --query 'DBClusters[].[DBClusterIdentifier,Status,Endpoint,DBSubnetGroup,join(`,`,VpcSecurityGroups[].VpcSecurityGroupId)]' --output text || true
-            echo "=== RDS instances ==="
-            aws rds describe-db-instances \
-              --query 'DBInstances[].[DBInstanceIdentifier,DBClusterIdentifier,DBInstanceStatus,DBInstanceClass]' --output text || true
-            echo "=== Subnets hr/workspace ==="
-            aws ec2 describe-subnets --filters Name=tag:Name,Values='cs2-dev-hrdata-*' Name=tag:Name,Values='cs2-dev-workspace-*' \
-              --query 'Subnets[].[SubnetId,State,CidrBlock,Tags[?Key==`Name`]|[0].Value]' --output text || true
-            echo "=== Security groups hr ==="
-            aws ec2 describe-security-groups --filters Name=group-name,Values='cs2-dev-hr-db' \
-              --query 'SecurityGroups[].[GroupId,VpcId,Description]' --output text || true
-            echo "=== ECS portal ==="
-            aws ecs describe-services --cluster cs2-dev-soar --services cs2-dev-portal \
-              --query 'services[0].[desiredCount,runningCount,status,taskDefinition]' --output text || true
-            echo "=== Step Functions ==="
-            aws stepfunctions list-state-machines \
-              --query 'stateMachines[?contains(name,`cs3`)].{name:name,arn:stateMachineArn}' --output json || true
-            echo "=== Lambda ==="
-            aws lambda list-functions --query 'Functions[?contains(FunctionName,`cs3`)].FunctionName' --output text || true
-          } > /tmp/status.txt 2>&1
-          cat /tmp/status.txt
-
-      - name: Terraform state samenvatting
+      - name: Plan samenvatting
         working-directory: infra
         run: |
           terraform init -input=false >/tmp/tf-init.log 2>&1 || true
-          {
-            echo "=== State resources (hr/cs3/workspace) ==="
-            terraform state list 2>&1 | grep -E 'hr|cs3|workload_workspace|workload_data|portal' || true
-            echo "=== HR cluster in state ==="
-            terraform state show -no-color aws_rds_cluster.hr 2>&1 | grep -E 'id |arn |status|endpoint|db_subnet_group_name|vpc_security_group_ids|enable_http_endpoint' | head -20 || true
-            echo "=== HR instances in state ==="
-            terraform state show -no-color aws_rds_cluster_instance.hr 2>&1 | head -20 || true
-            echo "=== SG hr in state ==="
-            terraform state show -no-color aws_security_group.hr_db 2>&1 | grep -E 'id |vpc_id|name' | head -10 || true
-            echo "=== Plan samenvatting ==="
-            terraform plan -input=false -no-color -lock=false 2>&1 | tail -60 || true
-          } > /tmp/tfstate.txt 2>&1
-          cat /tmp/tfstate.txt
+          terraform plan -input=false -no-color -lock=false > /tmp/plan.txt 2>&1 || true
+          grep -nE 'aws_rds_cluster|aws_security_group\.hr_db|aws_subnet\.workload_data|aws_db_subnet_group\.hr|Plan:|will be|must be replaced|forces replacement|Error' /tmp/plan.txt | head -120 > /tmp/plan-samenvatting.txt || true
+          tail -35 /tmp/plan.txt >> /tmp/plan-samenvatting.txt || true
+          cat /tmp/plan-samenvatting.txt
 
       - name: Zet status in annotatie
         if: always()
@@ -81,9 +46,8 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           from urllib.parse import quote
-          for naam in ('/tmp/status.txt', '/tmp/tfstate.txt'):
-              pad = Path(naam)
-              if pad.exists():
-                  tekst = pad.read_text(errors='replace')[:12000]
-                  print(f'::warning title={pad.name}::' + quote(tekst, safe=''))
+          pad = Path('/tmp/plan-samenvatting.txt')
+          if pad.exists():
+              tekst = pad.read_text(errors='replace')[:12000]
+              print('::warning title=plan::' + quote(tekst, safe=''))
           PY
