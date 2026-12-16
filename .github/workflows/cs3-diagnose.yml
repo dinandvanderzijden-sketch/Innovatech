@@ -28,37 +28,21 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN || 'arn:aws:iam::491799435972:role/cs2-dev-github' }}
           aws-region: ${{ env.AWS_REGION }}
-      - name: CodeBuild-status en logs
+      - name: CodeBuild-logs
         working-directory: infra
         run: |
           {
             terraform init -input=false >/dev/null 2>&1
             PROJECT=$(terraform output -raw codebuild_project_name)
-            BUCKET=$(terraform output -raw artifacts_bucket)
-            echo "project=$PROJECT bucket=$BUCKET"
-            echo "=== s3 build map ==="
-            aws s3 ls "s3://$BUCKET/build/" || true
-            echo "=== codebuild builds ==="
-            IDS=$(aws codebuild list-builds-for-project --project-name "$PROJECT" --max-items 3 --query 'ids' --output text 2>&1)
-            echo "$IDS"
-            for id in $IDS; do
-              echo "--- build $id ---"
-              aws codebuild batch-get-builds --ids "$id" \
-                --query 'builds[0].{status:buildStatus,phase:currentPhase,logs:logs,phases:phases[?phaseStatus==`FAILED`].[phaseType,contexts]}' --output json || true
-              STREAM=$(aws codebuild batch-get-builds --ids "$id" --query 'builds[0].logs.streamName' --output text)
-              if [ -n "$STREAM" ] && [ "$STREAM" != "None" ]; then
-                aws logs get-log-events --log-group-name "/aws/codebuild/$PROJECT" --log-stream-name "$STREAM" \
-                  --limit 80 --query 'events[].message' --output text 2>&1 | tail -100 || true
-              fi
-            done
-            echo "=== portal ecs ==="
-            aws ecs describe-services --cluster cs2-dev-soar --services cs2-dev-portal \
-              --query 'services[0].[desiredCount,runningCount,status,taskDefinition]' --output text || true
-            echo "=== soar ecs ==="
-            aws ecs describe-services --cluster cs2-dev-soar --services cs2-dev-soar \
-              --query 'services[0].[desiredCount,runningCount,status,taskDefinition]' --output text || true
+            IDS=$(aws codebuild list-builds-for-project --project-name "$PROJECT" --max-items 1 --query 'ids' --output text)
+            STREAM=$(aws codebuild batch-get-builds --ids "$IDS" --query 'builds[0].logs.streamName' --output text)
+            echo "project=$PROJECT id=$IDS stream=$STREAM"
+            aws codebuild batch-get-builds --ids "$IDS" \
+              --query 'builds[0].[buildStatus,currentPhase,phases[?phaseStatus==`FAILED`].[phaseType,contexts]]' --output json || true
+            aws logs get-log-events --log-group-name "/aws/codebuild/$PROJECT" --log-stream-name "$STREAM" \
+              --start-from-head --query 'events[].message' --output text || true
           } > /tmp/rapport.txt 2>&1
-          cat /tmp/rapport.txt
+          tail -120 /tmp/rapport.txt
       - name: Annotatie
         if: always()
         run: |
