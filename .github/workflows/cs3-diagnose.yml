@@ -41,7 +41,7 @@ jobs:
               --query 'builds[0].[buildStatus,currentPhase,phases[?phaseStatus==`FAILED`].[phaseType,contexts]]' --output json || true
             aws logs get-log-events --log-group-name "/aws/codebuild/$PROJECT" --log-stream-name "$STREAM" \
               --start-from-head --query 'events[].message' --output text > /tmp/cb-log.txt || true
-            tail -25 /tmp/cb-log.txt
+            grep -inE "error|fail|unable|denied|no such|resolve|timeout|dockerfile|step [0-9]|pull|unauthorized|panic" /tmp/cb-log.txt | tail -60 || true
           } > /tmp/rapport.txt 2>&1
           tail -120 /tmp/rapport.txt
       - name: Annotatie
