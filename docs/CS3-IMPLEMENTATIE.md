@@ -296,6 +296,7 @@ EventBridge-bus cs3-lifecycle ──► Step Functions cs3-lifecycle
 | `null value in column "occurred_at" of relation "audit_events"` | `audit_events.occurred_at` heeft in de SQLAlchemy-DDL alleen een Python-default, geen database-default | `now()` expliciet in de Lambda-insert opgenomen; validatiestap markeert de job daarna als `gevalideerd` en een retry na gedeeltelijke validatie gaat veilig door |
 | `aws lambda invoke` in de workflow stopte met een read-timeout en de smoke-Lambda bleef zonder bewijs achter | Standaard CLI-read-timeout is korter dan de doorlooptijd van de smoke-test | `--cli-read-timeout 950` en `--cli-connect-timeout 60`; smoke-test verplaatst naar een VPC-Lambda die rechtstreeks bij de database kan |
 | Smoke-test gebruikte eerst de RDS Data API vanaf de GitHub-runner | Zelfde SCP-blokkade en geen netwerktoegang tot de private Aurora vanaf de hosted runner | Smoke-Lambda in de VPC met `pg8000`; bewijs-JSON naar de artifacts-bucket; oude mislukte bewijsbestanden opgeruimd |
+| Deploy faalde in de SOAR-CodeBuild-stap met `docker build ... 429 Too Many Requests` | Docker Hub rate limit bij het pullen van `python:3.12-slim` in CodeBuild | Beide Dockerfiles (`soar/` en `webapp_portal/`) gebruiken nu de AWS Public ECR-mirror `public.ecr.aws/docker/library/python:3.12-slim`; de volgende Deploy-run (49763840402) is volledig geslaagd |
 
 ## 7. Uitrol, testbewijs en verificatie
 
@@ -307,7 +308,9 @@ EventBridge-bus cs3-lifecycle ──► Step Functions cs3-lifecycle
 - Lambda-syntax (`py_compile` voor `handler.py` en `smoke.py`): **OK**.
 
 ### 7.2 GitHub Actions — eindresultaat
-- **Definitieve Deploy-run:** https://github.com/dinandvanderzijden-sketch/Innovatech/actions/runs/49666977407
+- **Deploy-run na de Docker Hub-fix (16-12-2026):** https://github.com/dinandvanderzijden-sketch/Innovatech/actions/runs/49763840402
+  — **geslaagd** (head `d28c1eb`; Terraform apply, portaal-deploy, SOAR-CodeBuild en CS3-smoke allemaal geslaagd).
+- **Eerdere geslaagde Deploy-run (15-12-2026):** https://github.com/dinandvanderzijden-sketch/Innovatech/actions/runs/49666977407
   — **geslaagd** (head `1f95212`).
   - Tests en validatie: geslaagd (portal 14 tests, workflow 8 tests, Terraform fmt/validate).
   - Terraform apply: geslaagd (head `1f95212`, incl. HR-database, Lambda's, Step Functions, EventBridge, DLQ, alarmen, dashboard en smoke-Lambda).
