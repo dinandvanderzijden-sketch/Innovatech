@@ -40,7 +40,8 @@ jobs:
             aws codebuild batch-get-builds --ids "$IDS" \
               --query 'builds[0].[buildStatus,currentPhase,phases[?phaseStatus==`FAILED`].[phaseType,contexts]]' --output json || true
             aws logs get-log-events --log-group-name "/aws/codebuild/$PROJECT" --log-stream-name "$STREAM" \
-              --start-from-head --query 'events[].message' --output text || true
+              --start-from-head --query 'events[].message' --output text > /tmp/cb-log.txt || true
+            tail -25 /tmp/cb-log.txt
           } > /tmp/rapport.txt 2>&1
           tail -120 /tmp/rapport.txt
       - name: Annotatie
